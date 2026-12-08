@@ -142,6 +142,7 @@ reasoning={options=["none","low","medium","high"],default="none"}
                 priority: 0,
                 pinned: false,
                 image: false,
+                yields_when_idle: false,
                 in_flight: 0,
                 last_used_ms: 0,
             },

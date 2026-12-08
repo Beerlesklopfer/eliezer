@@ -72,6 +72,7 @@ fn model(key: &str, image: bool, bytes: u64) -> Model {
             priority: 0,
             pinned: false,
             image,
+            yields_when_idle: false,
             in_flight: 0,
             last_used_ms: 0,
         },

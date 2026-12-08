@@ -1,6 +1,9 @@
 eliezer (0.6.0) UNRELEASED; urgency=low
 
   * Set the package version to 0.6.0, as requested.
+  * An idle speech recognition, speech synthesis or music model no longer sends language models to the CPU: while it
+    has no job and no waiting request, a language model left to `auto` evicts it and takes the GPU. Before, a loaded
+    2 GB whisper model put a 20 GB language model on the CPU. Diffusion models keep their priority while loaded.
   * Bundle only the GPU kernel files of the target architecture (`AMDGPU_TARGETS`, the installed card by default; `BUNDLE_ALL_ARCHS=1`
     keeps all): the ROCm package is 1.05 GB (1.76 GB unpacked) instead of 2.99 GB (6.8 GB) for `gfx1100`, so it installs on a root
     file system with a few GB free. Bundle `whisper-server` (built statically, license text included) and take the model families of

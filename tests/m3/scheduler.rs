@@ -7,6 +7,7 @@ fn instance(key: &str, priority: i32, bytes: u64) -> Instance {
         state: State::Loaded,
         pinned: false,
         image: false,
+        yields_when_idle: false,
         in_flight: 0,
         last_used_ms: 0,
     }
@@ -156,4 +157,19 @@ fn image_priority_holds_while_an_image_model_loads_loaded_or_waits() {
     assert!(!image_priority(&[image], false));
     assert!(image_priority(&[], true));
     assert!(!image_priority(&[instance("llm", 1, 1)], false));
+}
+#[test]
+fn an_idle_speech_model_gives_up_its_priority() {
+    let mut speech = instance("stt", 1, 2);
+    speech.image = true;
+    speech.yields_when_idle = true;
+    assert!(!image_priority(&[speech.clone()], false));
+    speech.in_flight = 1;
+    assert!(image_priority(&[speech.clone()], false));
+    speech.in_flight = 0;
+    speech.state = State::Loading;
+    assert!(image_priority(&[speech.clone()], false));
+    // A waiting speech request still keeps language models off the GPU.
+    speech.state = State::Unloaded;
+    assert!(image_priority(&[speech], true));
 }

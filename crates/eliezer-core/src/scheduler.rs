@@ -49,6 +49,10 @@ pub struct Instance {
     pub priority: i32,
     pub pinned: bool,
     pub image: bool,
+    /// An exclusive GPU job (speech recognition, speech synthesis, music) that gives up its priority over
+    /// language models while it is loaded but has nothing to do: a language model then evicts it instead of
+    /// running on the CPU. Diffusion models keep their priority while they are loaded.
+    pub yields_when_idle: bool,
     pub in_flight: usize,
     pub last_used_ms: u64,
 }
@@ -78,9 +82,14 @@ impl Place {
 /// for one is waiting. Diffusion cannot run on the CPU in a useful time, language models can.
 pub fn image_priority(instances: &[Instance], image_waiting: bool) -> bool {
     image_waiting
-        || instances
-            .iter()
-            .any(|i| i.image && matches!(i.state, State::Loading | State::Loaded))
+        || instances.iter().any(|i| {
+            i.image
+                && match i.state {
+                    State::Loading => true,
+                    State::Loaded => !i.yields_when_idle || i.in_flight > 0,
+                    _ => false,
+                }
+        })
 }
 
 /// Where a model should go. Diffusion models always take the GPU. A language model asks for a

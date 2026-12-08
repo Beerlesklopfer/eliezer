@@ -20,6 +20,7 @@ fn model(key: &str) -> Model {
             priority: 1,
             pinned: false,
             image: false,
+            yields_when_idle: false,
             in_flight: 0,
             last_used_ms: 0,
         },
@@ -133,9 +134,14 @@ async fn failed_start_is_reported_and_retry_uses_clock() {
     s.shutdown().await;
 }
 fn placing(ram_budget: u64) -> Supervisor {
+    placing_with(ram_budget, false)
+}
+/// `yields`: the exclusive model behaves like a speech model (gives up the GPU while idle), not like a diffusion model.
+fn placing_with(ram_budget: u64, yields: bool) -> Supervisor {
     let image = Model {
         instance: Instance {
             image: true,
+            yields_when_idle: yields,
             ..model("img").instance
         },
         default_spec: model("img").default_spec,
@@ -172,6 +178,17 @@ async fn a_language_model_goes_to_the_cpu_while_an_image_model_holds_the_gpu() {
     assert_eq!(status.ram_used, 6);
     // The image model stays loaded.
     wait_state(&s, "img", State::Loaded).await;
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_language_model_evicts_an_idle_speech_model_instead_of_using_the_cpu() {
+    use eliezer_core::scheduler::Place;
+    let s = placing_with(20, true);
+    s.load(model("img").default_spec).await.unwrap();
+    s.load(model("a").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "a").await, Place::Gpu);
+    wait_state(&s, "img", State::Unloaded).await;
+    assert_eq!(s.status().await.unwrap().ram_used, 0);
     s.shutdown().await;
 }
 #[tokio::test]

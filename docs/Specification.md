@@ -691,6 +691,10 @@ override it with the field `device`.
   request for one is waiting) and a RAM budget exists: then the language model is placed on the CPU instead of
   evicting the image model or waiting for it. It also falls back to the CPU when it does not fit on the GPU
   even after eviction.
+- Speech recognition, speech synthesis and music models on the GPU take it one job at a time like diffusion models,
+  but they hold priority only while they load, run a job or have a request waiting. A loaded speech or music model
+  with nothing to do is evicted by a language model left to `auto`, which then takes the GPU instead of the CPU;
+  the speech model is loaded again with its next request.
 - The planner runs per pool: only the instances of one pool compete for its budget. A model is not moved
   between pools while loaded; it changes pool on the next load.
 - Without a RAM budget nothing is placed on the CPU and the behavior is as before.
