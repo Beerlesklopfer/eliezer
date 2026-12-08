@@ -57,6 +57,19 @@ pub(crate) struct Setup {
     pub gpu_layers: u32,
     /// The vision projector (`mmproj` file) of a model that reads images.
     pub projector: Option<PathBuf>,
+    /// Keep the expert weights of the first N layers in system memory (llama.cpp `--n-cpu-moe`).
+    pub cpu_moe_layers: Option<u32>,
+}
+
+/// The expert tensors of a mixture-of-experts layer, as llama.cpp's `LLM_FFN_EXPS_REGEX` names them.
+const FFN_EXPS_REGEX: &str = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps";
+
+/// One tensor pattern per layer whose expert weights stay in system memory: the first `layers`
+/// layers, as `--n-cpu-moe` does it.
+fn cpu_moe_patterns(layers: u32) -> Vec<std::ffi::CString> {
+    (0..layers)
+        .filter_map(|i| std::ffi::CString::new(format!(r"blk\.{i}{FFN_EXPS_REGEX}")).ok())
+        .collect()
 }
 
 pub(crate) struct Job {
@@ -145,7 +158,16 @@ fn worker(
         }
     };
     let started = std::time::Instant::now();
-    let params = LlamaModelParams::default().with_n_gpu_layers(setup.gpu_layers);
+    // The params keep pointers to the patterns, so the patterns live as long as the params.
+    let moe_patterns = match setup.cpu_moe_layers {
+        Some(layers) if setup.gpu_layers > 0 => cpu_moe_patterns(layers),
+        _ => Vec::new(),
+    };
+    let mut params =
+        std::pin::pin!(LlamaModelParams::default().with_n_gpu_layers(setup.gpu_layers));
+    for pattern in &moe_patterns {
+        params.as_mut().add_cpu_buft_override(pattern);
+    }
     let model = match LlamaModel::load_from_file(backend, &setup.path, &params) {
         Ok(model) => model,
         Err(error) => {
@@ -1039,4 +1061,22 @@ fn finish(mut seq: Sequence) {
             output_tokens,
         },
     );
+}
+
+#[cfg(test)]
+mod moe_tests {
+    use super::cpu_moe_patterns;
+
+    #[test]
+    fn expert_patterns_name_the_first_layers_like_n_cpu_moe() {
+        let patterns = cpu_moe_patterns(2);
+        let text: Vec<_> = patterns.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(
+            text,
+            [
+                r"blk\.0\.ffn_(up|down|gate|gate_up)_(ch|)exps",
+                r"blk\.1\.ffn_(up|down|gate|gate_up)_(ch|)exps",
+            ]
+        );
+    }
 }

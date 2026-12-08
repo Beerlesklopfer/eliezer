@@ -380,6 +380,7 @@ fn llamacpp_models(
                     path: m.source.file.clone()?,
                     embedding: m.kind == ModelKind::Embedding,
                     projector: m.source.projector.clone(),
+                    cpu_moe_layers: m.cpu_moe_layers,
                 },
             ))
         })

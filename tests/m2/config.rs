@@ -338,6 +338,23 @@ fn the_ocr_flag_needs_vision() {
 }
 
 #[test]
+fn expert_offload_needs_a_gpu_language_model_with_a_gpu_share() {
+    let base = "[server]\nlisten=\"127.0.0.1:1234\"\n[gpu]\nvendor=\"none\"\n[backend.llamacpp]\nenabled=true\n[[model]]\nkey=\"m\"\nbackend=\"llamacpp\"\nkind=\"llm\"\nsource={file=\"/var/lib/eliezer/models/m.gguf\"}\narch={layers=2,kv_heads=2,head_dim=64}\n";
+    let config = Config::parse(&format!("{base}vram_gb=20.0\ncpu_moe_layers=12\n")).unwrap();
+    assert_eq!(config.model[0].cpu_moe_layers, Some(12));
+    for bad in [
+        "size_gb=28.0\ncpu_moe_layers=12\n",
+        "vram_gb=20.0\ncpu_moe_layers=0\n",
+        "vram_gb=20.0\ncpu_moe_layers=12\ndevice=\"cpu\"\n",
+    ] {
+        let error = Config::parse(&format!("{base}{bad}"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("model[0].cpu_moe_layers"), "{bad}: {error}");
+    }
+}
+
+#[test]
 fn a_prompt_helper_names_a_language_model_and_belongs_to_an_image_model() {
     let base = "[server]\nlisten=\"127.0.0.1:1234\"\n[gpu]\nvendor=\"none\"\n[backend.llamacpp]\nenabled=true\n[backend.sdcpp]\nprogram=\"/usr/bin/sd-server\"\nport_range=[24600,24609]\n[[model]]\nkey=\"w\"\nbackend=\"llamacpp\"\nkind=\"llm\"\nsource={file=\"/var/lib/eliezer/models/w.gguf\"}\nsize_gb=1.0\narch={layers=2,kv_heads=2,head_dim=64}\n[[model]]\nkey=\"p\"\nbackend=\"sdcpp\"\nkind=\"image\"\nsource={file=\"/var/lib/eliezer/models/p.gguf\"}\nvram_gb=9.0\n";
     let ok = format!("{base}extra={{prompt_helper=\"w\"}}\n");

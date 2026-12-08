@@ -609,6 +609,10 @@ KV    = 2 × layers × KV heads × head dimension × 2 bytes (f16) × context
 - **A measured value takes precedence:** `vram_gb` in the model, later a value measured in operation
   (difference of the measurement (section 6a) before and after loading), which is stored (`/var/lib/eliezer/measured.json`).
 - **Image models:** `vram_gb` is required (no meaningful model of the architecture).
+- **Expert offload** (`cpu_moe_layers = N`, llamacpp language models only): the expert weights of the first N
+  layers of a mixture-of-experts model stay in system memory and the rest goes to the GPU (llama.cpp
+  `--n-cpu-moe`). `vram_gb` is required and gives the GPU share; the part in RAM is read through the page cache of the
+  model file and is not counted against `[cpu] ram_budget_gb`. Not allowed with `device = "cpu"`.
 
 Example for testing: 48 layers, 4 KV heads, head dimension 128, context 32 768 → KV = 2·48·4·128·2·32768
 = 3 221 225 472 bytes (≈ 3.22 GB). With weights 17.3 GB and overhead 0.5 GB ≈ 21.02 GB.
