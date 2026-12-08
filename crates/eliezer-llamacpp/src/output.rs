@@ -80,6 +80,9 @@ enum Skip {
 enum Marker {
     OpenThink,
     OpenTool,
+    /// A Qwen `<function=` without the `<tool_call>` before it (Qwen3-Coder omits it at times; llama.cpp
+    /// accepts it too). The marker stays in the buffer because it is part of the call body.
+    OpenBareTool,
     /// Silently dropped (Gemma prints it where it expects the tool result).
     Drop,
 }
@@ -92,6 +95,8 @@ pub struct OutputParser {
     buf: String,
     skip: Skip,
     tool_count: usize,
+    /// The request offered tools, so a bare `<function=` starts a Qwen tool call.
+    bare_function: bool,
 }
 
 impl OutputParser {
@@ -110,7 +115,15 @@ impl OutputParser {
             buf: String::new(),
             skip: Skip::None,
             tool_count: 0,
+            bare_function: false,
         }
+    }
+
+    /// Accepts a Qwen tool call that starts with `<function=` and lacks the `<tool_call>` before it;
+    /// only for requests that offer tools, so that text about the syntax stays text otherwise.
+    pub fn with_bare_function_calls(mut self, on: bool) -> Self {
+        self.bare_function = on;
+        self
     }
 
     /// Whether at least one complete tool call has been emitted.
@@ -142,6 +155,11 @@ impl OutputParser {
         match self.format {
             Format::Plain | Format::Harmony => &[],
             Format::Think => &[("<think>", Marker::OpenThink)],
+            Format::QwenXml if self.bare_function => &[
+                ("<think>", Marker::OpenThink),
+                ("<tool_call>", Marker::OpenTool),
+                ("<function=", Marker::OpenBareTool),
+            ],
             Format::QwenXml => &[
                 ("<think>", Marker::OpenThink),
                 ("<tool_call>", Marker::OpenTool),
@@ -216,17 +234,19 @@ impl OutputParser {
         if let Some((pos, len, marker)) = find_marker(&self.buf, markers.iter().map(|m| (m.0, m.1)))
         {
             let mut before = &self.buf[..pos];
-            if trim_before_tool && marker == Marker::OpenTool {
+            let opens_tool = matches!(marker, Marker::OpenTool | Marker::OpenBareTool);
+            if trim_before_tool && opens_tool {
                 before = before.trim_end_matches('\n');
             }
             emit(out, Kind::Text, before);
-            self.buf.drain(..pos + len);
+            let keep_marker = marker == Marker::OpenBareTool;
+            self.buf.drain(..if keep_marker { pos } else { pos + len });
             match marker {
                 Marker::OpenThink => {
                     self.state = State::Thinking;
                     self.skip = Skip::One;
                 }
-                Marker::OpenTool => self.state = State::Tool,
+                Marker::OpenTool | Marker::OpenBareTool => self.state = State::Tool,
                 Marker::Drop => {}
             }
             return true;

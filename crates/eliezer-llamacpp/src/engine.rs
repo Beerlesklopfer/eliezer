@@ -400,6 +400,11 @@ struct Slot {
     seq: Option<Sequence>,
 }
 
+/// Whether the request offers tools the model may call.
+fn offers_tools(body: &Value) -> bool {
+    body["tool_choice"] != "none" && body["tools"].as_array().is_some_and(|t| !t.is_empty())
+}
+
 struct Prompting {
     template: ChatTemplate,
     format: Format,
@@ -780,7 +785,8 @@ fn admit(
     let sequence = Sequence {
         tx: job.tx,
         sampler,
-        parser: OutputParser::new(prompting.format, prefilled),
+        parser: OutputParser::new(prompting.format, prefilled)
+            .with_bare_function_calls(offers_tools(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),
@@ -874,7 +880,8 @@ fn admit_with_images(
     let mut sequence = Sequence {
         tx: job.tx,
         sampler,
-        parser: OutputParser::new(prompting.format, prefilled),
+        parser: OutputParser::new(prompting.format, prefilled)
+            .with_bare_function_calls(offers_tools(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),

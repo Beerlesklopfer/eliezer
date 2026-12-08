@@ -240,6 +240,29 @@ fn qwen_tool_call_without_text_and_saw_tool_call() {
 }
 
 #[test]
+fn qwen_coder_call_without_the_opening_tool_call_marker() {
+    // Recorded from Qwen3-Coder behind opencode: the call starts at `<function=` and still ends with `</tool_call>`.
+    let input = "Ich lese die Datei.\n\n<function=read>\n<parameter=path>\nnotiz.txt\n</parameter>\n</function>\n</tool_call>";
+    let expected = [
+        text("Ich lese die Datei."),
+        tool(0, "read", "{\"path\":\"notiz.txt\"}"),
+    ];
+    for pieces in [vec![input], chars(input)] {
+        let mut parser = OutputParser::new(Format::QwenXml, false).with_bare_function_calls(true);
+        let mut chunks = Vec::new();
+        for piece in &pieces {
+            chunks.extend(parser.push(piece));
+        }
+        chunks.extend(parser.finish());
+        assert_eq!(merge(chunks), expected);
+    }
+    // Without tools in the request the same output stays text.
+    let (chunks, saw) = feed(Format::QwenXml, false, &[input]);
+    assert!(!saw);
+    assert!(matches!(&chunks[..], [Chunk::Text(t)] if t.contains("<function=read>")));
+}
+
+#[test]
 fn qwen_unterminated_blocks_at_finish() {
     // Unterminated tool call: dropped, text before it kept, no tool call seen.
     let input = "ok\n\n<tool_call>\n<function=x>\n<parameter=a>\n1";
