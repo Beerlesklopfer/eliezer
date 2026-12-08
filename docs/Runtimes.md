@@ -359,3 +359,15 @@ The service therefore has `extra.requires_voice` (set for Chatterbox in the exam
 before it reads anything. The message of any error answer of the program is written to the log at WARN (`error.message`, control
 characters removed, cut to 300 characters, never the request text). It is not put into the API answer: the error types of the service are
 unit values without a detail field, and a program message could leak internals.
+
+## llama.cpp in `llama-cpp-sys-2` 0.1.160: Qwen4 and expert offload (read 2026-12-08)
+
+- `src/llama-arch.cpp` lists `qwen4exp` (`LLM_ARCH_QWEN4EXP`, model in `src/models/qwen4exp.cpp`). Its n-gram table
+  `per_layer_token_embd` is an input-layer tensor created with `TENSOR_READ_LAZY` and prefetched from the file, so it is
+  not placed on the GPU.
+- `--n-cpu-moe N` (`common/arg.cpp`) adds one buffer override per layer `0..N-1` with the pattern
+  `blk\.I` + `LLM_FFN_EXPS_REGEX` (`\.ffn_(up|down|gate|gate_up)_(ch|)exps`, `common/common.h`) to the CPU buffer type. The
+  crate offers `LlamaModelParams::add_cpu_buft_override(Pin<&mut Self>, &CStr)`; it stores the pointer, so the pattern
+  must outlive the params. Its own `add_cpu_moe_override` lacks `gate_up`, so Eliezer builds the patterns itself.
+- Qwen3-Coder may omit the opening `<tool_call>`; `common/parsers/qwen3-coder.cpp` accepts `<function=NAME>` for a known
+  tool name as the start of a call.
