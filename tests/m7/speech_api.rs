@@ -72,6 +72,7 @@ fn model(key: &str) -> Model {
             device: DevicePolicy::Auto,
         },
         max_context: 32768,
+        host_bytes: 0,
     }
 }
 

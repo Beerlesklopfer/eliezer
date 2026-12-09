@@ -236,6 +236,51 @@ pub fn max_context_within(
     Some(low)
 }
 
+/// The files of a split GGUF model (`name-00001-of-00003.gguf` …) given its first file, in order; a file that is not
+/// the first part of a split stands alone.
+pub fn split_parts(first: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let alone = || vec![first.to_path_buf()];
+    let Some(name) = first.file_name().and_then(|n| n.to_str()) else {
+        return alone();
+    };
+    let Some(stem) = name.strip_suffix(".gguf") else {
+        return alone();
+    };
+    // `<base>-00001-of-NNNNN`: five digits each, as llama.cpp's gguf-split writes them.
+    let Some((base, tail)) = stem.rsplit_once("-of-") else {
+        return alone();
+    };
+    let Some(base) = base.strip_suffix("-00001") else {
+        return alone();
+    };
+    let Ok(count) = tail.parse::<u32>() else {
+        return alone();
+    };
+    if tail.len() != 5
+        || !tail.bytes().all(|b| b.is_ascii_digit())
+        || !(2..=99_999).contains(&count)
+    {
+        return alone();
+    }
+    (1..=count)
+        .map(|i| first.with_file_name(format!("{base}-{i:05}-of-{tail}.gguf")))
+        .collect()
+}
+
+/// The system memory a llama.cpp model needs beside its GPU share (see `Model::host_bytes` in the supervisor): all
+/// its files minus the GPU share. Only for a model whose GPU share is configured (`vram_gb`) and that keeps weights in
+/// RAM (`cpu_moe_layers`) or has further files (a split model whose later parts are read from RAM, such as Qwen4's
+/// n-gram table); 0 otherwise. `files` is the size of all its files.
+pub fn host_bytes(model: &ModelConfig, parts: usize, files: u64) -> u64 {
+    let Some(gb) = model.vram_gb else {
+        return 0;
+    };
+    if model.cpu_moe_layers.is_none() && parts < 2 {
+        return 0;
+    }
+    gb_bytes(gb).map_or(0, |share| files.saturating_sub(share))
+}
+
 /// Foreign usage and own leases are not subtracted twice.
 pub fn available(budget: u64, reserve: u64, total: u64, used: u64, leases: u64, own: u64) -> u64 {
     budget

@@ -31,6 +31,7 @@ fn model(key: &str) -> Model {
             device: eliezer_core::config::DevicePolicy::Auto,
         },
         max_context: 4096,
+        host_bytes: 0,
     }
 }
 fn setup(config: FakeConfig) -> (Supervisor, Arc<TestClock>) {
@@ -140,6 +141,7 @@ fn placing(ram_budget: u64) -> Supervisor {
         },
         default_spec: model("img").default_spec,
         max_context: 4096,
+        host_bytes: 0,
     };
     Supervisor::spawn(
         vec![model("a"), model("b"), image],
@@ -316,4 +318,65 @@ async fn a_failed_picture_does_not_take_the_model_down_while_its_program_answers
     let (result, state) = failing_picture(BackendError::Crashed, false).await;
     assert_eq!(result, Err(Error::Backend));
     assert_eq!(state, State::Failed);
+}
+
+/// A language model `big` of 6 on the GPU that needs `host` more in RAM (expert weights, a table of a split model).
+fn with_ram_share(ram_budget: u64, host: u64) -> Supervisor {
+    let big = Model {
+        host_bytes: host,
+        ..model("big")
+    };
+    Supervisor::spawn(
+        vec![model("a"), big],
+        Arc::new(FakeBackend::new(FakeConfig::default())),
+        Arc::new(TestClock::default()),
+        Settings {
+            budget: 10,
+            ram_budget,
+            idle_ms: 1000,
+            wait_ms: 100,
+            queue_max: 4,
+            retry_ms: 30,
+        },
+    )
+}
+#[tokio::test]
+async fn the_ram_share_of_a_gpu_model_counts_against_the_ram_budget() {
+    use eliezer_core::{config::DevicePolicy, scheduler::Place};
+    let s = with_ram_share(10, 8);
+    s.load(model("big").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "big").await, Place::Gpu);
+    assert_eq!(s.status().await.unwrap().ram_used, 8);
+    // 6 more on the CPU do not fit beside the 8 GB the GPU model holds in RAM.
+    let mut spec = model("a").default_spec;
+    spec.device = DevicePolicy::Cpu;
+    assert_eq!(
+        s.load(spec).await,
+        Err(Error::InsufficientMemory {
+            needed: 6,
+            free: 2,
+            place: Place::Cpu
+        })
+    );
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_model_whose_ram_share_does_not_fit_is_refused_instead_of_falling_back_to_the_cpu() {
+    use eliezer_core::scheduler::Place;
+    // 12 beside the GPU exceed the RAM budget of 10; on the CPU it would need 6 + 12.
+    let s = with_ram_share(10, 12);
+    let result = s.load(model("big").default_spec).await;
+    assert!(
+        matches!(result, Err(Error::InsufficientMemory { .. })),
+        "{result:?}"
+    );
+    assert_eq!(s.status().await.unwrap().ram_used, 0);
+    // On the CPU it is charged with its whole size.
+    let s = with_ram_share(20, 12);
+    let mut spec = model("big").default_spec;
+    spec.device = eliezer_core::config::DevicePolicy::Cpu;
+    s.load(spec).await.unwrap();
+    assert_eq!(place_of(&s, "big").await, Place::Cpu);
+    assert_eq!(s.status().await.unwrap().ram_used, 18);
+    s.shutdown().await;
 }

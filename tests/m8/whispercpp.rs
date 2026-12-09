@@ -32,10 +32,12 @@ impl Drop for Temp {
     }
 }
 
-/// A block of ports per test so that tests running side by side do not meet (apart from the music tests' blocks).
+/// A block of ports per test so that tests running side by side do not meet. The blocks lie below Linux's range for
+/// outgoing connections (32768–60999), where a client socket of any other process can hold a port, and below the
+/// blocks of the image (26000) and audio (28000) backend tests.
 fn ports(width: u16) -> (u16, u16) {
     static NEXT: AtomicU16 = AtomicU16::new(0);
-    let base = 38000
+    let base = 20000
         + (std::process::id() % 20) as u16 * 200
         + NEXT.fetch_add(width + 1, Ordering::Relaxed);
     (base, base + width - 1)
