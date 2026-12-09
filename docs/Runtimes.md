@@ -384,7 +384,7 @@ unit values without a detail field, and a program message could leak internals.
   (`V_CMP_NE_U32_e32 0, $src_private_base`), in Release as well. One instance reproduces alone with the flags of
   `ggml-hip`. llama.cpp #32930 (30b90018, "Use the MMA FA kernel for maskless attention on RDNA") removed the
   `ncols2 == 1` guard under `AMD_WMMA_AVAILABLE`; reverting it makes both compile. `GGML_CUDA_FA=OFF` builds; llama.cpp
-  then logs "Flash Attention not supported, set to disabled".
+  then logs "Flash Attention not supported, set to disabled". Reported as llama.cpp issue #34167 (2026-12-09).
 - llama.cpp logs through the tracing target `llama-cpp-2` once `send_logs_to_tracing` is called; the service keeps WARN
   and above for that target.
 - Qwen4's chat template (`models/templates/Qwen4-35B-A3B.jinja` in llama.cpp; the template in the unsloth GGUF failed at the
