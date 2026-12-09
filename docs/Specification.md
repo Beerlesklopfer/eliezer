@@ -611,8 +611,13 @@ KV    = 2 × layers × KV heads × head dimension × 2 bytes (f16) × context
 - **Image models:** `vram_gb` is required (no meaningful model of the architecture).
 - **Expert offload** (`cpu_moe_layers = N`, llamacpp language models only): the expert weights of the first N
   layers of a mixture-of-experts model stay in system memory and the rest goes to the GPU (llama.cpp
-  `--n-cpu-moe`). `vram_gb` is required and gives the GPU share; the part in RAM is read through the page cache of the
-  model file and is not counted against `[cpu] ram_budget_gb`. Not allowed with `device = "cpu"`.
+  `--n-cpu-moe`). `vram_gb` is required and gives the GPU share. Not allowed with `device = "cpu"`.
+- **System memory beside the GPU:** a llamacpp model with a configured `vram_gb` that uses expert offload or is split
+  into several files (`name-00001-of-0000N.gguf`; later parts such as Qwen4's n-gram table are read from RAM) needs the
+  size of all its files minus `vram_gb` in system memory as well. The service reads the file sizes at start. On the
+  GPU that share counts against `[cpu] ram_budget_gb` (idle CPU models are evicted for it, and a model whose share does
+  not fit is refused rather than placed on the CPU); on the CPU the model is charged with its GPU share plus that share,
+  i.e. its whole size. Without a RAM budget the share is not checked.
 
 Example for testing: 48 layers, 4 KV heads, head dimension 128, context 32 768 → KV = 2·48·4·128·2·32768
 = 3 221 225 472 bytes (≈ 3.22 GB). With weights 17.3 GB and overhead 0.5 GB ≈ 21.02 GB.

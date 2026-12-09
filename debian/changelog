@@ -5,6 +5,10 @@ eliezer (0.6.0) UNRELEASED; urgency=low
     mixture-of-experts model stay in system memory and the rest goes to the GPU (llama.cpp `--n-cpu-moe`), so a
     model somewhat larger than the card still runs on it. Needs `vram_gb` (the GPU share); refused with
     `device = "cpu"`. The hub assessment lists `qwen4exp` (Qwen4) as expected for llama.cpp.
+  * Count the system memory a llamacpp model needs beside its GPU share (expert offload, later files of a split model
+    such as Qwen4's 11.5 GB n-gram table) against the RAM budget, and charge a model placed on the CPU with all its
+    files instead of its GPU share. A Qwen4 placed on the CPU had been charged 21 GB and drove the machine into the OOM
+    killer. Whisper tests take their ports from below the range for outgoing connections (a CI run failed on one).
   * Accept a Qwen tool call that starts with `<function=` without the opening `<tool_call>`: Qwen3-Coder writes it so
     behind opencode's long system prompt, and the call reached the client as text. Only for requests that offer tools.
   * Bundle only the GPU kernel files of the target architecture (`AMDGPU_TARGETS`, the installed card by default; `BUNDLE_ALL_ARCHS=1`

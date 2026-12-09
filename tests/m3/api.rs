@@ -75,6 +75,7 @@ arch={layers=2,kv_heads=2,head_dim=64}
                 device: eliezer_core::config::DevicePolicy::Auto,
             },
             max_context: m.max_context,
+            host_bytes: 0,
         }],
         backend.clone(),
         Arc::new(TestClock),
