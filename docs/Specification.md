@@ -700,12 +700,14 @@ override it with the field `device`.
   instead of being refused.
 - The planner runs per pool: only the instances of one pool compete for its budget. A model is not moved
   between pools while loaded; it changes pool on the next load. One exception: an idle language model left to
-  `auto` that was placed on the CPU because another model had priority on the GPU is unloaded and loaded on the GPU
-  with its next request, once nothing has priority there any more (for a speech model: two minutes after its last
-  use) and it fits without evicting another language model. A voice conversation thus keeps its language model on
-  the CPU while it goes on, and gets the GPU back after a pause. A pinned model does not move, nor does any model
-  while another one loads or unloads. If the GPU no longer fits without evicting a language model when the reload
-  comes (a speech request arrived meanwhile), the model goes back to the CPU.
+  `auto` that runs on the CPU (because another model had priority on the GPU, or because the GPU was full) is
+  unloaded and loaded on the GPU with its next request, once nothing has priority there any more (for a speech
+  model: two minutes after its last use) and it fits there, at most after evicting image, speech or music models. A
+  voice conversation thus keeps its language model on the CPU while it goes on, and gets the GPU back after a pause.
+  A pinned model does not move, nor does any model while another one loads or unloads. The reload waits for an
+  evicted speech model to finish unloading; if the GPU no longer fits without evicting or waiting for a language
+  model when the reload comes (a speech request arrived meanwhile), the model goes back to the CPU. A move whose
+  requests have all timed out or been cancelled is over, and a request for `device: "gpu"` is never sent to the CPU.
 - Loaded models with waiting requests are served first, so that a model that has just finished loading answers its
   own request before another model's plan may evict it. A request that would evict a model still loading waits for
   that load instead of being refused. Each queued request is looked at once per pass, so a model whose requests must

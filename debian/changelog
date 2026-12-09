@@ -8,9 +8,10 @@ eliezer (0.6.0) UNRELEASED; urgency=low
     reloading the language model on every turn.
   * A model that needs the GPU while a conflicting model is still loading there waits for the load instead of being
     refused with "insufficient memory".
-  * A language model placed on the CPU while another model held the GPU moves to the GPU with its next request once
-    nothing has priority there and it fits without evicting another language model; pinned models stay, and no
-    model moves while another one loads or unloads. Loaded models with waiting requests are served first, a request
+  * A language model left to `auto` that runs on the CPU moves to the GPU with its next request once nothing has
+    priority there and it fits without evicting another language model; pinned models stay, no model moves while
+    another one loads or unloads, and the reload waits for the evicted speech model to unload instead of loading on
+    the CPU once more. Loaded models with waiting requests are served first, a request
     that would evict a model still loading waits for it, and a model whose requests wait no longer holds up the
     others' requests until the next tick.
   * Bundle only the GPU kernel files of the target architecture (`AMDGPU_TARGETS`, the installed card by default; `BUNDLE_ALL_ARCHS=1`

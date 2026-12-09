@@ -427,6 +427,18 @@ impl Actor {
         {
             let _ = item.value.reply.send(Err(Error::Timeout));
         }
+        // A move whose requests are all gone (timed out or cancelled) is over: the next request places the model
+        // afresh.
+        let queued: Vec<String> = self
+            .queue
+            .iter()
+            .map(|(model, _)| model.to_owned())
+            .collect();
+        for entry in self.entries.values_mut() {
+            if !queued.contains(&entry.model.instance.key) {
+                entry.moving = false;
+            }
+        }
         for entry in self.entries.values_mut() {
             if entry.model.instance.state == State::Failed
                 && entry.model.instance.in_flight == 0
@@ -532,6 +544,20 @@ impl Actor {
             Plan::Wait | Plan::Reject => false,
         }
     }
+    /// Whether a model moving to the GPU may follow this plan there: a load that evicts only image, speech or music
+    /// models, or a wait that no other language model on the GPU causes (an evicted speech model still unloading).
+    fn move_may_follow(&self, key: &str, plan: &Plan) -> bool {
+        match plan {
+            Plan::Wait => !self.entries.values().any(|e| {
+                let i = &e.model.instance;
+                i.key != key
+                    && e.place == Place::Gpu
+                    && !i.image
+                    && (matches!(i.state, State::Loading | State::Unloading) || i.in_flight > 0)
+            }),
+            plan => self.evicts_no_language_model(plan),
+        }
+    }
     fn drain(&mut self) {
         // Loaded models with waiting requests go first, busy ones before idle ones: a model that has just finished
         // loading serves its own request before another model's plan can evict it.
@@ -626,11 +652,13 @@ impl Actor {
                         outcome = on_cpu;
                     }
                 }
-                // A model moving to the GPU does not take it from another language model, nor wait for it: if the
-                // GPU no longer fits as it did when the move was decided, it goes back to the CPU.
+                // A model moving to the GPU does not take it from another language model, nor wait for one: if the
+                // GPU no longer fits as it did when the move was decided, it goes back to the CPU. It does wait for
+                // the speech model it evicted to finish unloading.
                 if self.entries.get(&key).is_some_and(|e| e.moving)
+                    && pending.spec.device == DevicePolicy::Auto
                     && place == Place::Gpu
-                    && !self.evicts_no_language_model(&outcome.0)
+                    && !self.move_may_follow(&key, &outcome.0)
                 {
                     let on_cpu = self.plan_in(Place::Cpu, &request);
                     if !matches!(on_cpu.0, Plan::Reject) {
@@ -775,6 +803,7 @@ impl Actor {
                         entry.model.instance.state = if result.is_ok() {
                             State::Unloaded
                         } else {
+                            entry.moving = false;
                             State::Failed
                         };
                         entry.failed_ms = self.clock.now_ms();

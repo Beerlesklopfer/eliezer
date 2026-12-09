@@ -409,6 +409,42 @@ async fn requests_queued_during_a_move_each_get_one_answer() {
     s.shutdown().await;
 }
 #[tokio::test]
+async fn a_move_waits_for_the_evicted_speech_model_to_unload_instead_of_loading_on_the_cpu() {
+    use eliezer_core::scheduler::Place;
+    // One permit: b's unload from the CPU goes through, the speech model's unload is held.
+    let stops = Arc::new(tokio::sync::Semaphore::new(1));
+    let (s, clock) = placing_full(
+        20,
+        true,
+        FakeConfig {
+            stop_gate: Some(stops.clone()),
+            ..FakeConfig::default()
+        },
+    );
+    b_on_the_cpu_after_the_grace(&s, &clock).await;
+    let request = {
+        let s = s.clone();
+        tokio::spawn(async move {
+            s.acquire(model("b").default_spec)
+                .await
+                .map(|l| l.running.generation)
+        })
+    };
+    wait_state(&s, "img", State::Unloading).await;
+    // Commands reaching the supervisor meanwhile (status polls, the tick) must not load b on the CPU.
+    for _ in 0..5 {
+        s.tick().await.unwrap();
+        assert_eq!(state_of(&s, "b").await, State::Unloaded);
+    }
+    stops.add_permits(1);
+    // img and b were started before (generations 0 and 1); the move's load on the GPU is the only other one.
+    assert_eq!(request.await.unwrap().unwrap(), 2);
+    assert_eq!(place_of(&s, "b").await, Place::Gpu);
+    // The shutdown unloads b.
+    stops.add_permits(1);
+    s.shutdown().await;
+}
+#[tokio::test]
 async fn an_explicit_unload_during_a_move_is_honoured_and_the_request_still_served() {
     use eliezer_core::scheduler::Place;
     let gate = Arc::new(tokio::sync::Semaphore::new(2));

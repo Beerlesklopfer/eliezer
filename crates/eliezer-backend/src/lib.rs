@@ -240,6 +240,8 @@ pub struct FakeConfig {
     pub fail_on_gpu: Arc<AtomicBool>,
     /// A load waits for a permit here before it goes on (tests hold a load as long as they need).
     pub load_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// An unload waits for a permit here before it goes on.
+    pub stop_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Loading fails as if the model file had been moved away.
     pub missing_file: bool,
     pub crash_after: Option<usize>,
@@ -260,6 +262,7 @@ impl Default for FakeConfig {
             fail_load: false,
             fail_on_gpu: Arc::default(),
             load_gate: None,
+            stop_gate: None,
             missing_file: false,
             crash_after: None,
         }
@@ -316,6 +319,12 @@ impl Backend for FakeBackend {
     }
     fn stop<'a>(&'a self, running: &'a Running) -> BackendFuture<'a, ()> {
         Box::pin(async move {
+            if let Some(gate) = &self.config.stop_gate {
+                gate.acquire()
+                    .await
+                    .map_err(|_| BackendError::Unavailable)?
+                    .forget();
+            }
             running.alive.store(false, Ordering::Release);
             Ok(())
         })
