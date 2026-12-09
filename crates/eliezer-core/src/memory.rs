@@ -267,18 +267,31 @@ pub fn split_parts(first: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// The system memory a llama.cpp model needs beside its GPU share (see `Model::host_bytes` in the supervisor): all
-/// its files minus the GPU share. Only for a model whose GPU share is configured (`vram_gb`) and that keeps weights in
-/// RAM (`cpu_moe_layers`) or has further files (a split model whose later parts are read from RAM, such as Qwen4's
-/// n-gram table); 0 otherwise. `files` is the size of all its files.
+/// The system memory a llama.cpp model needs beside its GPU share (see `Model::host_bytes` in the supervisor).
+/// `ram_gb` gives it outright. Otherwise it is estimated for a model whose GPU share is configured (`vram_gb`) and that
+/// keeps weights in RAM (`cpu_moe_layers`) or has further files (a split model whose later parts are read from RAM,
+/// such as Qwen4's n-gram table): all its files minus the weights on the GPU. `vram_gb` covers the KV cache and the
+/// compute buffers as well; with `arch` known, these (at the default context) are taken off `vram_gb` to leave the
+/// weights. 0 for other models. `files` is the size of all its files.
 pub fn host_bytes(model: &ModelConfig, parts: usize, files: u64) -> u64 {
+    if let Some(gb) = model.ram_gb {
+        return gb_bytes(gb).unwrap_or(0);
+    }
     let Some(gb) = model.vram_gb else {
         return 0;
     };
     if model.cpu_moe_layers.is_none() && parts < 2 {
         return 0;
     }
-    gb_bytes(gb).map_or(0, |share| files.saturating_sub(share))
+    let Ok(share) = gb_bytes(gb) else {
+        return 0;
+    };
+    let beside_weights = model
+        .arch
+        .as_ref()
+        .and_then(|arch| cache_bytes(arch, model.default_context, model.parallel).ok())
+        .map_or(0, |cache| cache.saturating_add(500_000_000));
+    files.saturating_sub(share.saturating_sub(beside_weights))
 }
 
 /// Foreign usage and own leases are not subtracted twice.

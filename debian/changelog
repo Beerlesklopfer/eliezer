@@ -7,12 +7,16 @@ eliezer (0.6.0) UNRELEASED; urgency=low
     `device = "cpu"`. The hub assessment lists `qwen4exp` (Qwen4) as expected for llama.cpp.
   * Count the system memory a llamacpp model needs beside its GPU share (expert offload, later files of a split model
     such as Qwen4's 11.5 GB n-gram table) against the RAM budget, and charge a model placed on the CPU with all its
-    files instead of its GPU share. A Qwen4 placed on the CPU had been charged 21 GB and drove the machine into the OOM
-    killer. Whisper tests take their ports from below the range for outgoing connections (a CI run failed on one).
+    files plus its KV cache instead of its GPU share. A Qwen4 placed on the CPU had been charged 21 GB and drove the
+    machine into the OOM killer. The share is all files minus the weights on the GPU (`vram_gb` less the KV cache and
+    buffers, when `arch` is known); `ram_gb` sets a measured share instead. Evicting a GPU model frees its share for
+    the next one, an idle GPU model is evicted for the share alone, a load waits for a busy one, and a refusal for want
+    of RAM names the RAM. A changed share applies from the next load.
+  * Whisper tests take their ports from below the range for outgoing connections (a CI run failed on one).
   * Accept a Qwen tool call that starts with `<function=` without the opening `<tool_call>`: Qwen3-Coder writes it so
     behind opencode's long system prompt, and the call reached the client as text. Only for requests that offer tools,
     only at the start of the answer or of a line and only for an offered tool name; such a call ends at its
-    `</function>` (an optional `</tool_call>` after it belongs to it), what follows is read again (a second call is
+    `</function>` outside a parameter value (an optional `</tool_call>` after it belongs to it), what follows is read again (a second call is
     a second call), and one that cannot be read comes back as text, with its newlines, instead of being dropped.
   * Log llama.cpp's warnings and errors (they were voided): a model it refused showed only "null result from llama
     cpp". Embedding inputs mark all tokens as outputs, so llama.cpp no longer warns once per input. `cpu_moe_layers`

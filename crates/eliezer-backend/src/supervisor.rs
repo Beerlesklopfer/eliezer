@@ -113,6 +113,9 @@ struct Entry {
     failed_ms: u64,
     /// Removed from the configuration: refuses new requests and unloads once idle.
     retired: bool,
+    /// The system memory beside the GPU charged for the current or last load (the configured share may have
+    /// changed since).
+    host_held: u64,
 }
 struct Actor {
     entries: BTreeMap<String, Entry>,
@@ -144,6 +147,7 @@ impl Supervisor {
                             place: Place::Gpu,
                             failed_ms: 0,
                             retired: false,
+                            host_held: 0,
                         },
                     )
                 })
@@ -358,8 +362,9 @@ impl Actor {
                     instance.image = model.instance.image;
                     if idle {
                         instance.bytes = model.instance.bytes;
-                        entry.model.host_bytes = model.host_bytes;
                     }
+                    // Charged from the next load on; the running load keeps what it was charged (`host_held`).
+                    entry.model.host_bytes = model.host_bytes;
                     entry.model.default_spec = model.default_spec;
                     entry.model.max_context = model.max_context;
                 }
@@ -372,6 +377,7 @@ impl Actor {
                             place: Place::Gpu,
                             failed_ms: 0,
                             retired: false,
+                            host_held: 0,
                         },
                     );
                 }
@@ -404,6 +410,7 @@ impl Actor {
             return;
         };
         entry.place = place;
+        entry.host_held = entry.model.host_bytes;
         // The backend is told where, never "auto".
         spec.device = place.device();
         entry.model.instance.state = State::Loading;
@@ -461,21 +468,46 @@ impl Actor {
     /// for a rejection, the memory that would be free beside pinned or busy models.
     /// Plans a load in `place`. On the CPU the model needs its whole size (`bytes + host`); on the GPU its share
     /// beside the GPU (`host`) must fit into the RAM budget as well, when there is one.
-    fn plan_in(&self, place: Place, request: &Instance, host: u64) -> (Plan, u64) {
+    /// With a refusal, the shortage says which pool refused: on the GPU, the GPU itself or the RAM for the share.
+    fn plan_in(&self, place: Place, request: &Instance, host: u64) -> (Plan, Shortage) {
         if place == Place::Cpu {
             let mut whole = request.clone();
             whole.bytes = whole.bytes.saturating_add(host);
-            return self.plan_pool(Place::Cpu, &whole);
+            let (plan, free) = self.plan_pool(Place::Cpu, &whole);
+            return (
+                plan,
+                Shortage {
+                    needed: whole.bytes,
+                    free,
+                    place: Place::Cpu,
+                },
+            );
         }
         let (plan, free) = self.plan_pool(Place::Gpu, request);
-        if host == 0 || self.settings.ram_budget == 0 {
-            return (plan, free);
+        let on_gpu = Shortage {
+            needed: request.bytes,
+            free,
+            place: Place::Gpu,
+        };
+        if host == 0 || self.settings.ram_budget == 0 || matches!(plan, Plan::Reject) {
+            return (plan, on_gpu);
         }
-        let mut share = request.clone();
-        share.bytes = host;
-        share.image = false;
-        let (beside, _) = self.plan_pool(Place::Cpu, &share);
-        (combine(plan, beside), free)
+        let victims = match &plan {
+            Plan::LoadAfterUnload(keys) => keys.clone(),
+            _ => Vec::new(),
+        };
+        let (beside, ram_free) = self.plan_beside(request, host, &victims);
+        if matches!(beside, Plan::Reject) {
+            return (
+                Plan::Reject,
+                Shortage {
+                    needed: host,
+                    free: ram_free,
+                    place: Place::Cpu,
+                },
+            );
+        }
+        (combine(plan, beside), on_gpu)
     }
     /// RAM held beside the GPU by models loaded there; it counts against the RAM budget.
     fn ram_beside_gpu(&self, except: &str) -> u64 {
@@ -489,9 +521,89 @@ impl Actor {
                         State::Loaded | State::Loading | State::Unloading
                     )
             })
-            .fold(0_u64, |sum, e| sum.saturating_add(e.model.host_bytes))
+            .fold(0_u64, |sum, e| sum.saturating_add(e.host_held))
+    }
+    /// The RAM beside the GPU that unloading these GPU models frees.
+    fn host_freed(&self, keys: &[String]) -> u64 {
+        keys.iter()
+            .filter_map(|k| self.entries.get(k))
+            .filter(|e| e.place == Place::Gpu)
+            .fold(0_u64, |sum, e| sum.saturating_add(e.host_held))
+    }
+    /// Plans the RAM share of a GPU load beside the models in RAM. Unloading `victims` (the GPU plan's) frees their
+    /// shares; if that is not enough, idle GPU models holding a share are evicted for it too; if busy, loading or
+    /// unloading GPU models hold what is missing, the request waits for them.
+    fn plan_beside(&self, request: &Instance, host: u64, victims: &[String]) -> (Plan, u64) {
+        let mut share = request.clone();
+        share.bytes = host;
+        share.image = false;
+        let beside = self.ram_beside_gpu(&request.key);
+        let with_freed = |keys: &[String]| beside.saturating_sub(self.host_freed(keys));
+        let (plan, free) = self.plan_pool_with(Place::Cpu, &share, with_freed(victims));
+        if !matches!(plan, Plan::Reject) {
+            return (plan, free);
+        }
+        let may_go = |e: &&Entry| {
+            e.place == Place::Gpu
+                && e.model.instance.key != request.key
+                && !e.model.instance.pinned
+                && e.host_held > 0
+                && !victims.contains(&e.model.instance.key)
+                && (e.model.instance.image || e.model.instance.priority <= request.priority)
+        };
+        let mut idle: Vec<&Entry> = self
+            .entries
+            .values()
+            .filter(may_go)
+            .filter(|e| e.model.instance.state == State::Loaded && e.model.instance.in_flight == 0)
+            .collect();
+        idle.sort_by_key(|e| {
+            (
+                e.model.instance.priority,
+                e.model.instance.last_used_ms,
+                e.model.instance.key.clone(),
+            )
+        });
+        let mut gone: Vec<String> = victims.to_vec();
+        let mut extra = Vec::new();
+        for e in idle {
+            gone.push(e.model.instance.key.clone());
+            extra.push(e.model.instance.key.clone());
+            let (plan, free) = self.plan_pool_with(Place::Cpu, &share, with_freed(&gone));
+            if !matches!(plan, Plan::Reject) {
+                return (combine(Plan::LoadAfterUnload(extra), plan), free);
+            }
+        }
+        let held: Vec<String> = self
+            .entries
+            .values()
+            .filter(may_go)
+            .filter(|e| {
+                matches!(
+                    e.model.instance.state,
+                    State::Loaded | State::Loading | State::Unloading
+                )
+            })
+            .map(|e| e.model.instance.key.clone())
+            .chain(victims.iter().cloned())
+            .collect();
+        if !matches!(
+            self.plan_pool_with(Place::Cpu, &share, with_freed(&held)).0,
+            Plan::Reject
+        ) {
+            return (Plan::Wait, free);
+        }
+        (Plan::Reject, free)
     }
     fn plan_pool(&self, place: Place, request: &Instance) -> (Plan, u64) {
+        let beside = match place {
+            Place::Cpu => self.ram_beside_gpu(&request.key),
+            Place::Gpu => 0,
+        };
+        self.plan_pool_with(place, request, beside)
+    }
+    /// `beside`: RAM held beside the GPU by GPU models, which the CPU pool cannot evict itself.
+    fn plan_pool_with(&self, place: Place, request: &Instance, beside: u64) -> (Plan, u64) {
         let pool: Vec<Instance> = self
             .entries
             .values()
@@ -504,10 +616,6 @@ impl Actor {
         };
         let held =
             |i: &&Instance| matches!(i.state, State::Loaded | State::Loading | State::Unloading);
-        let beside = match place {
-            Place::Cpu => self.ram_beside_gpu(&request.key),
-            Place::Gpu => 0,
-        };
         let leases = pool
             .iter()
             .filter(held)
@@ -600,11 +708,8 @@ impl Actor {
                     Plan::Wait => {}
                     Plan::Reject => {
                         keep = false;
-                        let needed = match place {
-                            Place::Cpu => request.bytes.saturating_add(host),
-                            Place::Gpu => request.bytes,
-                        };
-                        shortage = (needed, outcome.1, place);
+                        let refused = outcome.1;
+                        shortage = (refused.needed, refused.free, refused.place);
                     }
                 }
             }
@@ -806,6 +911,14 @@ impl Actor {
             self.drain();
         }
     }
+}
+
+/// What a refused load needed and found free, and in which pool.
+#[derive(Debug, Clone, Copy)]
+struct Shortage {
+    needed: u64,
+    free: u64,
+    place: Place,
 }
 
 /// Both plans must allow the load: a refusal or a wait of either wins, the evictions add up.
