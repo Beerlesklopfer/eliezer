@@ -224,7 +224,8 @@ fn reply(status: &str, content_type: &str, body: &str) -> Vec<u8> {
 fn json_reply(status: &str, body: &Value) -> Vec<u8> {
     reply(status, "application/json", &body.to_string())
 }
-/// Serves `connections` requests (all of them when `None`), then closes the listener.
+/// Serves `connections` requests (all of them when `None`). The listener closes before the last answer goes out, so
+/// that a client cannot connect again in between (into the kernel's backlog, then reset) but is refused.
 fn serve(handler: Handler, connections: Option<usize>) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -232,8 +233,11 @@ fn serve(handler: Handler, connections: Option<usize>) -> Fake {
     let log = seen.clone();
     std::thread::spawn(move || {
         let mut left = connections;
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
+        let mut listener = Some(listener);
+        while let Some(open) = listener.as_ref() {
+            let Ok((mut stream, _)) = open.accept() else {
+                continue;
+            };
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -267,11 +271,12 @@ fn serve(handler: Handler, connections: Option<usize>) -> Fake {
                 body,
             };
             log.lock().unwrap().push(request.clone());
-            let _ = stream.write_all(&handler(&request));
             left = left.map(|n| n - 1);
             if left == Some(0) {
-                break;
+                let _spawning = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+                listener = None;
             }
+            let _ = stream.write_all(&handler(&request));
         }
     });
     Fake { port, seen }
@@ -311,8 +316,15 @@ fn command(args: &[&str]) -> Command {
         .stderr(Stdio::piped());
     command
 }
+/// Held while a child process is started and while a fake closes its port: between fork and exec a child holds a
+/// copy of every open descriptor, the listener of a fake included, which would keep a closed port open for a moment.
+static SPAWNING: Mutex<()> = Mutex::new(());
 fn run(args: &[&str]) -> Output {
-    command(args).output().unwrap()
+    let child = {
+        let _spawning = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+        command(args).spawn().unwrap()
+    };
+    child.wait_with_output().unwrap()
 }
 fn transcribe(fake: &Fake, args: &[&str]) -> Output {
     let url = fake.url();
@@ -866,9 +878,12 @@ fn ctrl_c_removes_the_part_file_prints_the_summary_and_exits_non_zero() {
         None,
     );
     let url = fake.url();
-    let mut child = command(&["--host", &url, "transcribe", s(&input), "--out", s(&output)])
-        .spawn()
-        .unwrap();
+    let mut child = {
+        let _spawning = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+        command(&["--host", &url, "transcribe", s(&input), "--out", s(&output)])
+            .spawn()
+            .unwrap()
+    };
     let begun = Instant::now();
     while fake.uploads().is_empty() {
         assert!(
