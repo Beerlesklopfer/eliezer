@@ -537,6 +537,12 @@ async fn estimate_route(
     else {
         return error(Error::InvalidLoad, false);
     };
+    // The system memory the model needs beside its GPU share; on the CPU it needs its whole size, `total + host`.
+    let host = info
+        .hosts
+        .iter()
+        .find(|(k, _, _)| *k == spec.model)
+        .map_or(0, |(_, host, _)| *host);
     let usable = |gb: f64, reserve: f64| {
         eliezer_core::memory::gb_bytes(gb)
             .and_then(|b| eliezer_core::memory::gb_bytes(reserve).map(|r| b.saturating_sub(r)))
@@ -562,39 +568,85 @@ async fn estimate_route(
             .find(|(k, _)| k == key)
             .map_or(Place::Gpu, |(_, p)| *p)
     };
+    // RAM that GPU models hold beside the GPU (other than this model's own share), in total and the part that cannot
+    // be evicted (pinned, busy or in transition).
+    let fixed_instance =
+        |i: &eliezer_core::scheduler::Instance| i.pinned || i.in_flight > 0 || i.state != S::Loaded;
+    let (beside, beside_fixed) = info
+        .hosts
+        .iter()
+        .filter(|(k, _, held)| *k != spec.model && *held > 0)
+        .fold((0_u64, 0_u64), |(all, fixed), (k, _, held)| {
+            let pinned = info
+                .instances
+                .iter()
+                .find(|i| i.key == *k)
+                .is_some_and(fixed_instance);
+            (
+                all.saturating_add(*held),
+                if pinned {
+                    fixed.saturating_add(*held)
+                } else {
+                    fixed
+                },
+            )
+        });
     let mut result = serde_json::Map::new();
-    for (place, budget) in pools {
+    let mut ram = None;
+    for (place, budget) in pools.into_iter().rev() {
         if budget == 0 && place == Place::Cpu {
             continue;
         }
         let held = |i: &&eliezer_core::scheduler::Instance| {
             matches!(i.state, S::Loaded | S::Loading | S::Unloading) && place_of(&i.key) == place
         };
+        let (start, start_fixed) = match place {
+            Place::Cpu => (beside, beside_fixed),
+            Place::Gpu => (0, 0),
+        };
         let used = info
             .instances
             .iter()
             .filter(held)
-            .fold(0_u64, |sum, i| sum.saturating_add(i.bytes));
+            .fold(start, |sum, i| sum.saturating_add(i.bytes));
         // What cannot be evicted: pinned models, running requests and instances in transition.
         let fixed = info
             .instances
             .iter()
             .filter(held)
-            .filter(|i| i.pinned || i.in_flight > 0 || i.state != S::Loaded)
-            .fold(0_u64, |sum, i| sum.saturating_add(i.bytes));
+            .filter(|i| fixed_instance(i))
+            .fold(start_fixed, |sum, i| sum.saturating_add(i.bytes));
         let free = budget.saturating_sub(used);
         let evictable = budget.saturating_sub(fixed);
+        let need = match place {
+            Place::Cpu => parts.total.saturating_add(host),
+            Place::Gpu => parts.total,
+        };
+        // On the GPU the share beside it must fit into the RAM budget too (when there is one).
+        let (share_now, share_after, share_budget) = match (place, ram) {
+            (Place::Gpu, Some((ram_budget, ram_free, ram_evictable))) if host > 0 => {
+                (host <= ram_free, host <= ram_evictable, host <= ram_budget)
+            }
+            _ => (true, true, true),
+        };
+        if place == Place::Cpu {
+            ram = Some((budget, free, evictable));
+        }
         result.insert(
             place.name().to_owned(),
             json!({
                 "budget_bytes": budget,
                 "free_bytes": free,
                 "free_after_eviction_bytes": evictable,
-                "fits_budget": parts.total <= budget,
-                "fits_now": parts.total <= free,
-                "fits_after_eviction": parts.total <= evictable,
+                "needed_bytes": need,
+                "fits_budget": need <= budget && share_budget,
+                "fits_now": need <= free && share_now,
+                "fits_after_eviction": need <= evictable && share_after,
                 "max_context_length": eliezer_core::memory::max_context_within(
-                    model, spec.parallel, file_size, None, budget,
+                    model, spec.parallel, file_size, None, match place {
+                        Place::Cpu => budget.saturating_sub(host),
+                        Place::Gpu => budget,
+                    },
                 ),
             }),
         );
@@ -611,6 +663,7 @@ async fn estimate_route(
             "kv_cache_bytes": parts.cache,
             "overhead_bytes": parts.overhead,
             "vision_bytes": parts.vision,
+            "host_bytes": host,
         },
         "pools": result,
     }))
