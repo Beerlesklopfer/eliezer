@@ -365,10 +365,14 @@ async fn a_model_whose_ram_share_does_not_fit_is_refused_instead_of_falling_back
     use eliezer_core::scheduler::Place;
     // 12 beside the GPU exceed the RAM budget of 10; on the CPU it would need 6 + 12.
     let s = with_ram_share(10, 12);
-    let result = s.load(model("big").default_spec).await;
-    assert!(
-        matches!(result, Err(Error::InsufficientMemory { .. })),
-        "{result:?}"
+    // The GPU has room; the refusal names the RAM the share needs and finds.
+    assert_eq!(
+        s.load(model("big").default_spec).await,
+        Err(Error::InsufficientMemory {
+            needed: 12,
+            free: 10,
+            place: Place::Cpu
+        })
     );
     assert_eq!(s.status().await.unwrap().ram_used, 0);
     // On the CPU it is charged with its whole size.
@@ -379,4 +383,107 @@ async fn a_model_whose_ram_share_does_not_fit_is_refused_instead_of_falling_back
     assert_eq!(place_of(&s, "big").await, Place::Cpu);
     assert_eq!(s.status().await.unwrap().ram_used, 18);
     s.shutdown().await;
+}
+
+fn settings(budget: u64, ram_budget: u64) -> Settings {
+    Settings {
+        budget,
+        ram_budget,
+        idle_ms: u64::MAX / 2,
+        wait_ms: 100,
+        queue_max: 4,
+        retry_ms: 30,
+    }
+}
+fn shared(key: &str, host: u64) -> Model {
+    Model {
+        host_bytes: host,
+        ..model(key)
+    }
+}
+#[tokio::test]
+async fn a_gpu_model_evicted_for_another_frees_its_ram_share_for_it() {
+    use eliezer_core::scheduler::Place;
+    // Two GPU models (6 each, GPU 10) with 30 in RAM each (RAM 48): switching evicts the first, whose share the
+    // second takes.
+    let s = Supervisor::spawn(
+        vec![shared("one", 30), shared("two", 30)],
+        Arc::new(FakeBackend::new(FakeConfig::default())),
+        Arc::new(TestClock::default()),
+        settings(10, 48),
+    );
+    s.load(model("one").default_spec).await.unwrap();
+    s.load(model("two").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "two").await, Place::Gpu);
+    assert_eq!(state_of(&s, "one").await, State::Unloaded);
+    assert_eq!(s.status().await.unwrap().ram_used, 30);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn an_idle_gpu_model_is_evicted_for_the_ram_share_alone() {
+    use eliezer_core::scheduler::Place;
+    // Both fit on the GPU (20), but not both shares in RAM (48).
+    let s = Supervisor::spawn(
+        vec![shared("one", 30), shared("two", 30)],
+        Arc::new(FakeBackend::new(FakeConfig::default())),
+        Arc::new(TestClock::default()),
+        settings(20, 48),
+    );
+    s.load(model("one").default_spec).await.unwrap();
+    s.load(model("two").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "two").await, Place::Gpu);
+    assert_eq!(state_of(&s, "one").await, State::Unloaded);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_load_waits_for_a_busy_gpu_model_that_holds_the_ram_it_needs() {
+    let s = Supervisor::spawn(
+        vec![shared("one", 30), shared("two", 30)],
+        Arc::new(FakeBackend::new(FakeConfig::default())),
+        Arc::new(TestClock::default()),
+        settings(20, 48),
+    );
+    let lease = s.acquire(model("one").default_spec).await.unwrap();
+    let waiting = {
+        let s = s.clone();
+        tokio::spawn(async move { s.load(model("two").default_spec).await })
+    };
+    for _ in 0..3 {
+        s.tick().await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    assert!(!waiting.is_finished());
+    drop(lease);
+    waiting.await.unwrap().unwrap();
+    assert_eq!(state_of(&s, "one").await, State::Unloaded);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_changed_ram_share_applies_from_the_next_load() {
+    let s = Supervisor::spawn(
+        vec![shared("one", 8)],
+        Arc::new(FakeBackend::new(FakeConfig::default())),
+        Arc::new(TestClock::default()),
+        settings(10, 20),
+    );
+    s.load(model("one").default_spec).await.unwrap();
+    s.reconfigure(vec![shared("one", 2)], settings(10, 20))
+        .await
+        .unwrap();
+    // The running load keeps what it was charged.
+    assert_eq!(s.status().await.unwrap().ram_used, 8);
+    s.unload("one".into()).await.unwrap();
+    wait_state(&s, "one", State::Unloaded).await;
+    s.load(model("one").default_spec).await.unwrap();
+    assert_eq!(s.status().await.unwrap().ram_used, 2);
+    s.shutdown().await;
+}
+async fn state_of(s: &Supervisor, key: &str) -> State {
+    let status = s.status().await.unwrap();
+    status
+        .instances
+        .into_iter()
+        .find(|i| i.key == key)
+        .map(|i| i.state)
+        .unwrap()
 }

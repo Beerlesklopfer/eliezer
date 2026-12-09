@@ -417,7 +417,10 @@ impl OutputParser {
     fn step_bare_tool(&mut self, out: &mut Vec<Chunk>, last: bool) -> bool {
         const FUNCTION_CLOSE: &str = "</function>";
         const TOOL_CLOSE: &str = "</tool_call>";
-        let Some(pos) = self.buf.find(FUNCTION_CLOSE) else {
+        // At the end of the output a parameter left open (the model may drop `</parameter>`) no longer hides the close.
+        let found = function_close(&self.buf)
+            .or_else(|| last.then(|| self.buf.find(FUNCTION_CLOSE)).flatten());
+        let Some(pos) = found else {
             if last {
                 let text = format!("{}{}", std::mem::take(&mut self.bare_lead), self.buf);
                 self.buf.clear();
@@ -746,5 +749,25 @@ impl Cursor<'_> {
             serde_json::from_str::<Value>(literal)
                 .unwrap_or_else(|_| Value::String(literal.to_string())),
         )
+    }
+}
+
+/// Where a bare call's `</function>` is: the first one outside a parameter's value, so that a value which itself
+/// contains Qwen tool syntax (a file being written) does not end the call. None while a parameter is still open.
+fn function_close(buf: &str) -> Option<usize> {
+    const FUNCTION_CLOSE: &str = "</function>";
+    const PARAMETER_OPEN: &str = "<parameter=";
+    const PARAMETER_CLOSE: &str = "</parameter>";
+    let mut from = 0;
+    loop {
+        let rest = &buf[from..];
+        let close = rest.find(FUNCTION_CLOSE);
+        match rest.find(PARAMETER_OPEN) {
+            Some(open) if close.is_none_or(|c| open < c) => {
+                let value = from + open + PARAMETER_OPEN.len();
+                from = value + buf[value..].find(PARAMETER_CLOSE)? + PARAMETER_CLOSE.len();
+            }
+            _ => return close.map(|c| from + c),
+        }
     }
 }

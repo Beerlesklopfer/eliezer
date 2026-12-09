@@ -499,3 +499,27 @@ fn a_bare_call_right_after_thinking_is_a_call() {
         );
     }
 }
+
+#[test]
+fn a_function_close_inside_a_parameter_value_does_not_end_a_bare_call() {
+    // A file being written that itself holds Qwen tool syntax.
+    let input = "<function=write>\n<parameter=content>\nlet s = \"<function=x>\n</function>\";\n</parameter>\n</function>\nDone.";
+    let expected = vec![
+        tool(
+            0,
+            "write",
+            "{\"content\":\"let s = \\\"<function=x>\\n</function>\\\";\"}",
+        ),
+        text("Done."),
+    ];
+    for chunks in bare(input, &["write"]) {
+        assert_eq!(chunks, expected);
+    }
+    // A parameter the model never closes still ends at the function close once the output is over.
+    for chunks in bare(
+        "<function=read>\n<parameter=path>\na.txt\n</function>",
+        &["read"],
+    ) {
+        assert_eq!(chunks, vec![tool(0, "read", "{\"path\":\"a.txt\"}")]);
+    }
+}

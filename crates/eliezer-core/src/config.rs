@@ -437,6 +437,9 @@ pub struct ModelConfig {
     /// llamacpp, mixture of experts: keep the expert weights of the first N layers in system memory and
     /// the rest of the model on the GPU (llama.cpp `--n-cpu-moe`). Needs `vram_gb`, the GPU share.
     pub cpu_moe_layers: Option<u32>,
+    /// llamacpp, with `vram_gb`: the system memory the model holds beside its GPU share, in decimal GB (measured,
+    /// e.g. the page cache of its files in RAM). Replaces the estimate from the file sizes.
+    pub ram_gb: Option<f64>,
     pub extra: Option<ExtraConfig>,
 }
 fn context_length() -> u32 {
@@ -645,7 +648,7 @@ impl fmt::Display for ConfigError {
 }
 impl std::error::Error for ConfigError {}
 
-const FIELDS: &str = "cpu ram_budget_gb device server listen api_keys_file run_user run_group request_timeout_secs storage models_dir gpu vendor index vram_budget_gb reserve_gb measure scheduler idle_unload_secs queue_max queue_wait_secs failed_retry_secs huggingface token_file cache_dir cache_limit_gb downloads search allow backend mistralrs llamacpp sdcpp audiocpp whispercpp enabled max_loaded program port_range library_path compute model key source hf revision file kind priority max_context default_context parallel vision ocr pinned reasoning options default arch layers kv_heads head_dim swa_layers window full_kv_heads full_head_dim linear_layers state_bytes size_gb vram_gb projector projector_gb cpu_moe_layers extra text_encoder vae tokenizer steps cfg_scale sampling_method offload_to_cpu prompt_helper image_edit language_model rvq_depth_decoder flow_transformer duration_sec language threads max_file_mb max_audio_minutes flash_attn gpu_device chunk_secs overlap_secs split_on_word max_segment_chars load_timeout_secs request_timeout_secs stop_grace_secs voices_dir max_input_chars max_passage_chars pause_ms paragraph_pause_ms voice_max_file_mb voice_max_seconds voice_name_max_chars voice_sample_rate max_voices family speed default_voice requires_voice tts_options";
+const FIELDS: &str = "cpu ram_budget_gb device server listen api_keys_file run_user run_group request_timeout_secs storage models_dir gpu vendor index vram_budget_gb reserve_gb measure scheduler idle_unload_secs queue_max queue_wait_secs failed_retry_secs huggingface token_file cache_dir cache_limit_gb downloads search allow backend mistralrs llamacpp sdcpp audiocpp whispercpp enabled max_loaded program port_range library_path compute model key source hf revision file kind priority max_context default_context parallel vision ocr pinned reasoning options default arch layers kv_heads head_dim swa_layers window full_kv_heads full_head_dim linear_layers state_bytes size_gb vram_gb projector projector_gb cpu_moe_layers ram_gb extra text_encoder vae tokenizer steps cfg_scale sampling_method offload_to_cpu prompt_helper image_edit language_model rvq_depth_decoder flow_transformer duration_sec language threads max_file_mb max_audio_minutes flash_attn gpu_device chunk_secs overlap_secs split_on_word max_segment_chars load_timeout_secs request_timeout_secs stop_grace_secs voices_dir max_input_chars max_passage_chars pause_ms paragraph_pause_ms voice_max_file_mb voice_max_seconds voice_name_max_chars voice_sample_rate max_voices family speed default_voice requires_voice tts_options";
 
 /// Which section each known field belongs to. Used only to say "this field is in another section";
 /// names that are not in this table are never echoed.
@@ -1315,6 +1318,7 @@ impl Config {
                 (model.size_gb, "size_gb"),
                 (model.vram_gb, "vram_gb"),
                 (model.projector_gb, "projector_gb"),
+                (model.ram_gb, "ram_gb"),
             ] {
                 check_model(
                     value.is_none_or(positive),
@@ -1348,6 +1352,14 @@ impl Config {
                 }),
                 "cpu_moe_layers",
                 "Expert offload is for llamacpp language models on the GPU, needs a count from 1 to 1024 and vram_gb (the GPU share)",
+            )?;
+            check_model(
+                model.ram_gb.is_none()
+                    || (model.backend == BackendKind::Llamacpp
+                        && model.kind == ModelKind::Llm
+                        && model.vram_gb.is_some()),
+                "ram_gb",
+                "The system memory beside the GPU share is for llamacpp language models with vram_gb",
             )?;
             let generation = matches!(
                 model.kind,

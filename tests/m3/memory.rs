@@ -201,4 +201,16 @@ default_context=32768
     assert_eq!(host_bytes(&config("").model[0], 2, 35 * gb), 0);
     // Files smaller than the share never go below zero.
     assert_eq!(host_bytes(&offload.model[0], 2, 20 * gb), 0);
+    // With arch known, the KV cache and the 0.5 GB of buffers in vram_gb are not weights: the weights on the GPU are
+    // that much smaller, and the RAM share that much larger.
+    let with_arch =
+        config("vram_gb=21.0\ncpu_moe_layers=8\narch={layers=10,kv_heads=2,head_dim=256}");
+    let cache = 2 * 10 * 2 * 256 * 2 * 32768_u64;
+    assert_eq!(
+        host_bytes(&with_arch.model[0], 2, 35 * gb),
+        14 * gb + cache + gb / 2
+    );
+    // ram_gb, a measured share, replaces the estimate.
+    let measured = config("vram_gb=21.0\ncpu_moe_layers=8\nram_gb=13.5");
+    assert_eq!(host_bytes(&measured.model[0], 2, 35 * gb), 13_500_000_000);
 }

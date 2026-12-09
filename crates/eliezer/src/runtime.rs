@@ -118,8 +118,15 @@ fn host_share(m: &eliezer_core::config::ModelConfig) -> u64 {
     let parts = memory::split_parts(file);
     let files = parts
         .iter()
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .fold(0_u64, |sum, meta| sum.saturating_add(meta.len()));
+        .filter_map(|p| match std::fs::metadata(p) {
+            Ok(meta) => Some(meta.len()),
+            Err(_) => {
+                // Missing parts would make the share too small; the load itself will fail on them.
+                tracing::warn!(model = %m.key, part = %p.display(), "A part of the model is missing");
+                None
+            }
+        })
+        .fold(0_u64, |sum, len| sum.saturating_add(len));
     let bytes = memory::host_bytes(m, parts.len(), files);
     if bytes > 0 {
         tracing::info!(model = %m.key, ram_gb = bytes as f64 / 1e9, "Model needs system memory beside its GPU share");
