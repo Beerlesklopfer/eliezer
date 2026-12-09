@@ -92,6 +92,9 @@ pub enum Chunk {
         input_tokens: u64,
         output_tokens: u64,
     },
+    /// The model is working but has nothing to show yet (it reads the prompt or writes a tool call that is sent
+    /// whole). Clients never see it; it keeps the stall timeout from ending a request that makes progress.
+    Progress,
 }
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
@@ -239,6 +242,8 @@ pub struct FakeConfig {
     /// Loading fails as if the model file had been moved away.
     pub missing_file: bool,
     pub crash_after: Option<usize>,
+    /// Counts the generations whose client went away before the last chunk (for tests of cancellation).
+    pub abandoned: Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Default for FakeConfig {
     fn default() -> Self {
@@ -256,6 +261,7 @@ impl Default for FakeConfig {
             fail_load: false,
             missing_file: false,
             crash_after: None,
+            abandoned: Arc::default(),
         }
     }
 }
@@ -323,7 +329,13 @@ impl Backend for FakeBackend {
             let alive = running.alive.clone();
             tokio::spawn(async move {
                 for (index, chunk) in config.chunks.into_iter().enumerate() {
-                    tokio::select! { _ = tx.closed() => return, _ = tokio::time::sleep(config.chunk_delay) => {} }
+                    tokio::select! {
+                        _ = tx.closed() => {
+                            config.abandoned.fetch_add(1, Ordering::Relaxed);
+                            return;
+                        }
+                        _ = tokio::time::sleep(config.chunk_delay) => {}
+                    }
                     if config.crash_after == Some(index) {
                         alive.store(false, Ordering::Release);
                     }

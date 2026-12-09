@@ -178,6 +178,7 @@ fn failure(status: StatusCode, code: &str, message: &str, anthropic: bool) -> Re
             404 => "not_found_error",
             429 => "rate_limit_error",
             503 | 529 => "overloaded_error",
+            504 => "timeout_error",
             _ => "api_error",
         };
         (
@@ -1097,15 +1098,14 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
         );
     }
     if let Some(reasoning) = &model.reasoning {
-        let offered = |name: &str| reasoning.options.iter().any(|s| s == name);
         let mut effort = body["reasoning_effort"]
             .as_str()
             .unwrap_or(&reasoning.default);
-        // "off" (Qwen4's own name, and what some clients send) means "none" unless the model lists it itself.
-        if effort == "off" && !offered("off") && offered("none") {
+        // "off" (Qwen4's own name, and what some clients send) means "none"; the configuration cannot list "off".
+        if effort == "off" {
             effort = "none";
         }
-        if !offered(effort) {
+        if !reasoning.options.iter().any(|s| s == effort) {
             return failure(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -1131,11 +1131,27 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
         input: body.to_string(),
         reasoning: body["reasoning_effort"].as_str().map(str::to_owned),
     };
-    let mut chunks = match app
-        .supervisor
-        .chat(&lease, request, app.backend.as_ref())
-        .await
-    {
+    // Admission waits for a free slot of the model; a model stuck in its work never frees one, so the same stall
+    // timeout applies.
+    let stall_secs = app.config.get().server.stall_timeout_secs;
+    let admitted = app.supervisor.chat(&lease, request, app.backend.as_ref());
+    let admitted = if stall_secs == 0 {
+        admitted.await
+    } else {
+        match tokio::time::timeout(std::time::Duration::from_secs(stall_secs), admitted).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!(
+                    event = "stalled",
+                    model = %spec.model,
+                    stall_secs,
+                    "The model admitted no request within the stall timeout; the request was ended"
+                );
+                return error(Error::Stalled(stall_secs), anth);
+            }
+        }
+    };
+    let mut chunks = match admitted {
         Ok(v) => v,
         Err(e) => return error(e, anth),
     };
@@ -1167,7 +1183,6 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
     let mut thinking = String::new();
     let mut tools = std::collections::BTreeMap::new();
     let mut done = None;
-    let stall_secs = app.config.get().server.stall_timeout_secs;
     loop {
         let chunk = match next_chunk(&mut chunks, stall_secs, &spec.model).await {
             Awaited::Chunk(Some(chunk)) => chunk,
@@ -1177,6 +1192,7 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
         match chunk {
             Ok(Chunk::Text(value)) => text.push_str(&value),
             Ok(Chunk::Thinking(value)) => thinking.push_str(&value),
+            Ok(Chunk::Progress) => {}
             Ok(Chunk::Tool {
                 index,
                 id,
@@ -1242,9 +1258,23 @@ impl futures_core::Stream for FrameStream {
         self.0.poll_recv(cx).map(|v| v.map(|s| Ok(Bytes::from(s))))
     }
 }
-async fn send(tx: &mpsc::Sender<String>, event: Option<&str>, data: Value) -> bool {
+/// Sends one SSE frame. A client that takes no frame for `stall_secs` (0: no limit) is given up, so that it does not
+/// hold the model's lease while it reads nothing.
+async fn send(
+    tx: &mpsc::Sender<String>,
+    stall_secs: u64,
+    event: Option<&str>,
+    data: Value,
+) -> bool {
     let prefix = event.map(|e| format!("event: {e}\n")).unwrap_or_default();
-    tx.send(format!("{prefix}data: {data}\n\n")).await.is_ok()
+    let frame = tx.send(format!("{prefix}data: {data}\n\n"));
+    if stall_secs == 0 {
+        return frame.await.is_ok();
+    }
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(stall_secs), frame).await,
+        Ok(Ok(()))
+    )
 }
 /// Which dialect a stream speaks and whether it ends with a usage block.
 struct StreamOptions {
@@ -1266,6 +1296,7 @@ async fn stream_response(
         completion,
     } = options;
     let _lease = lease;
+    let stall_secs = app.config.get().server.stall_timeout_secs;
     let (id, object) = if completion {
         ("cmpl_eliezer", "text_completion")
     } else {
@@ -1275,26 +1306,33 @@ async fn stream_response(
     let mut first = None;
     let mut block: Option<(usize, String)> = None;
     let mut next_index = 0;
-    if anth && !send(&tx,Some("message_start"),json!({"type":"message_start","message":{"id":"msg_eliezer","type":"message","role":"assistant","model":model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}})).await{return;}
-    if anth && !send(&tx, Some("ping"), json!({"type":"ping"})).await {
+    if anth && !send(&tx, stall_secs,Some("message_start"),json!({"type":"message_start","message":{"id":"msg_eliezer","type":"message","role":"assistant","model":model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}})).await{return;}
+    if anth && !send(&tx, stall_secs, Some("ping"), json!({"type":"ping"})).await {
         return;
     }
-    let stall_secs = app.config.get().server.stall_timeout_secs;
     loop {
         let next = tokio::select! {_ = tx.closed()=>return,next=next_chunk(&mut chunks, stall_secs, &model)=>next};
         let chunk = match next {
             Awaited::Chunk(Some(chunk)) => chunk,
             Awaited::Chunk(None) => break,
             Awaited::Stalled(secs) => {
-                let _=send(&tx,if anth {Some("error")}else{None},json!({"type":"error","error":{"type":"stalled","message":stalled_message(secs)}})).await;
+                let kind = if anth { "timeout_error" } else { "stalled" };
+                let _ = send(
+                    &tx,
+                    stall_secs,
+                    if anth { Some("error") } else { None },
+                    json!({"type":"error","error":{"type":kind,"message":stalled_message(secs)}}),
+                )
+                .await;
                 return;
             }
         };
         let chunk = match chunk {
+            Ok(Chunk::Progress) => continue,
             Ok(v) => v,
             Err(_) => {
                 app.supervisor.report_crash(model.clone()).await;
-                let _=send(&tx,if anth {Some("error")}else{None},json!({"type":"error","error":{"type":"api_error","message":"Backend has failed"}})).await;
+                let _=send(&tx, stall_secs,if anth {Some("error")}else{None},json!({"type":"error","error":{"type":"api_error","message":"Backend has failed"}})).await;
                 return;
             }
         };
@@ -1309,6 +1347,7 @@ async fn stream_response(
                 if let Some((index, _)) = block.take()
                     && !send(
                         &tx,
+                        stall_secs,
                         Some("content_block_stop"),
                         json!({"type":"content_block_stop","index":index}),
                     )
@@ -1316,11 +1355,17 @@ async fn stream_response(
                 {
                     return;
                 }
-                if !send(&tx,Some("message_delta"),json!({"type":"message_delta","delta":{"stop_reason":anthropic::stop_reason(&finish_reason),"stop_sequence":null},"usage":{"output_tokens":output_tokens}})).await{return;}
-                let _ = send(&tx, Some("message_stop"), json!({"type":"message_stop"})).await;
+                if !send(&tx, stall_secs,Some("message_delta"),json!({"type":"message_delta","delta":{"stop_reason":anthropic::stop_reason(&finish_reason),"stop_sequence":null},"usage":{"output_tokens":output_tokens}})).await{return;}
+                let _ = send(
+                    &tx,
+                    stall_secs,
+                    Some("message_stop"),
+                    json!({"type":"message_stop"}),
+                )
+                .await;
             } else {
-                if !send(&tx,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[if completion {json!({"index":0,"text":"","finish_reason":finish_reason})} else {json!({"index":0,"delta":{},"finish_reason":finish_reason})}]})).await{return;}
-                if usage && !send(&tx,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[],"usage":{"prompt_tokens":input_tokens,"completion_tokens":output_tokens,"total_tokens":input_tokens+output_tokens},"eliezer":{"ttft_ms":first.unwrap_or(0),"gen_ms":start.elapsed().as_millis(),"tokens":output_tokens}})).await{return;}
+                if !send(&tx, stall_secs,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[if completion {json!({"index":0,"text":"","finish_reason":finish_reason})} else {json!({"index":0,"delta":{},"finish_reason":finish_reason})}]})).await{return;}
+                if usage && !send(&tx, stall_secs,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[],"usage":{"prompt_tokens":input_tokens,"completion_tokens":output_tokens,"total_tokens":input_tokens+output_tokens},"eliezer":{"ttft_ms":first.unwrap_or(0),"gen_ms":start.elapsed().as_millis(),"tokens":output_tokens}})).await{return;}
                 let _ = tx.send("data: [DONE]\n\n".into()).await;
             }
             return;
@@ -1331,7 +1376,7 @@ async fn stream_response(
                 let Chunk::Text(text) = chunk else {
                     continue;
                 };
-                if !send(&tx,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[{"index":0,"text":text,"finish_reason":null}]})).await{return;}
+                if !send(&tx, stall_secs,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[{"index":0,"text":text,"finish_reason":null}]})).await{return;}
                 continue;
             }
             let delta = match chunk {
@@ -1347,7 +1392,7 @@ async fn stream_response(
                 }
                 _ => return,
             };
-            if !send(&tx,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]})).await{return;}
+            if !send(&tx, stall_secs,None,json!({"id":id,"object":object,"created":0,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]})).await{return;}
         } else {
             let (kind, initial, delta) = match chunk {
                 Chunk::Text(s) => (
@@ -1376,6 +1421,7 @@ async fn stream_response(
                 if let Some((index, _)) = block.take()
                     && !send(
                         &tx,
+                        stall_secs,
                         Some("content_block_stop"),
                         json!({"type":"content_block_stop","index":index}),
                     )
@@ -1387,6 +1433,7 @@ async fn stream_response(
                 next_index += 1;
                 if !send(
                     &tx,
+                    stall_secs,
                     Some("content_block_start"),
                     json!({"type":"content_block_start","index":index,"content_block":initial}),
                 )
@@ -1399,6 +1446,7 @@ async fn stream_response(
             if let Some((index, _)) = &block
                 && !send(
                     &tx,
+                    stall_secs,
                     Some("content_block_delta"),
                     json!({"type":"content_block_delta","index":index,"delta":delta}),
                 )
@@ -1409,5 +1457,5 @@ async fn stream_response(
         }
     }
     app.supervisor.report_crash(model).await;
-    let _=send(&tx,if anth{Some("error")}else{None},json!({"type":"error","error":{"type":"api_error","message":"Backend response is incomplete"}})).await;
+    let _=send(&tx, stall_secs,if anth{Some("error")}else{None},json!({"type":"error","error":{"type":"api_error","message":"Backend response is incomplete"}})).await;
 }

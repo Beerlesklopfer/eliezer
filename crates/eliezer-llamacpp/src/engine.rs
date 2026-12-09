@@ -38,6 +38,8 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) const STREAM_CAPACITY: usize = 256;
 /// A sequence only advances while its client has at least this much room.
 const MIN_ROOM: usize = 8;
+/// A sequence that sent nothing for this long reports progress after each batch (see `Chunk::Progress`).
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// Tokens decoded per `decode` call (prompt chunks and generation steps share this budget).
 const N_BATCH: u32 = 2048;
 /// An image is encoded to at most this many tokens; the image must fit one micro-batch because the
@@ -399,6 +401,8 @@ struct Sequence {
     stop_matched: bool,
     /// The client went away or the stream failed: no final chunk is sent.
     abandoned: bool,
+    /// When the client last heard from this sequence.
+    signalled: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -573,6 +577,14 @@ fn chat_loop(
                 };
                 let token = seq.sampler.sample(context, at);
                 accept(model, seq, token);
+            }
+            // A sequence that is reading its prompt or writing a tool call says that it is alive. Never waits: a
+            // full channel means the client is behind anyway.
+            for seq in slots.iter_mut().filter_map(|s| s.seq.as_mut()) {
+                if seq.finish.is_none() && seq.signalled.elapsed() >= PROGRESS_EVERY {
+                    seq.signalled = std::time::Instant::now();
+                    let _ = seq.tx.try_send(Ok(Chunk::Progress));
+                }
             }
         } else if blocked {
             // Every runnable sequence waits for its client to read; do not spin.
@@ -804,6 +816,7 @@ fn admit(
         finish: None,
         stop_matched: false,
         abandoned: false,
+        signalled: std::time::Instant::now(),
     };
     slots[index].seq = Some(sequence);
     let _ = job.admitted.send(Ok(()));
@@ -899,6 +912,7 @@ fn admit_with_images(
         finish: None,
         stop_matched: false,
         abandoned: false,
+        signalled: std::time::Instant::now(),
     };
     // The last logits of the decoded prompt give the first token.
     let token = sequence.sampler.sample(context, -1);
@@ -938,6 +952,7 @@ fn accept(model: &LlamaModel, seq: &mut Sequence, token: LlamaToken) {
 
 /// Sends a chunk; a full channel is rare (the room check runs first) and then simply waits.
 fn send(seq: &mut Sequence, chunk: Chunk) {
+    seq.signalled = std::time::Instant::now();
     match seq.tx.try_send(Ok(chunk)) {
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(item)) => {

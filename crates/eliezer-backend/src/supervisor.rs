@@ -402,6 +402,20 @@ impl Actor {
         });
     }
     fn start(&mut self, mut spec: LoadSpec, place: Place) {
+        // System memory the other models hold (their pages count as available to the kernel, but they need them).
+        let others = self.ram_beside_gpu(&spec.model).saturating_add(
+            self.entries
+                .values()
+                .filter(|e| {
+                    e.place == Place::Cpu
+                        && e.model.instance.key != spec.model
+                        && matches!(
+                            e.model.instance.state,
+                            State::Loaded | State::Loading | State::Unloading
+                        )
+                })
+                .fold(0_u64, |sum, e| sum.saturating_add(e.model.instance.bytes)),
+        );
         let Some(entry) = self.entries.get_mut(&spec.model) else {
             return;
         };
@@ -422,8 +436,15 @@ impl Actor {
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            if needed > 0
-                && let Some(available) = eliezer_core::memory::available_memory()
+            let available = if needed > 0 {
+                tokio::task::spawn_blocking(eliezer_core::memory::available_memory)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if let Some(available) = available.map(|a| a.saturating_sub(others))
                 && eliezer_core::memory::short_of_ram(needed, available)
             {
                 tracing::warn!(
@@ -431,6 +452,7 @@ impl Actor {
                     model = %spec.model,
                     needed_gb = needed as f64 / 1e9,
                     available_gb = available as f64 / 1e9,
+                    other_models_gb = others as f64 / 1e9,
                     "The model needs more system memory than is available; it will read its weights from disk again \
                      and again and answer very slowly. Free memory (a full tmpfs such as /tmp counts) or move fewer \
                      layers to the CPU"

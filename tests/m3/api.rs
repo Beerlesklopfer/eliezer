@@ -256,18 +256,19 @@ async fn first_sse_frame_arrives_before_backend_finishes() {
     }
     s.shutdown().await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_generation_without_output_is_ended_after_the_stall_timeout() {
     use futures_core::Stream;
-    let (app, s) = app_with(
-        FakeConfig {
-            chunk_delay: Duration::from_millis(1500),
-            ..Default::default()
-        },
-        vec![],
-        "stall_timeout_secs=1",
-    );
-    for path in ["/v1/chat/completions", "/v1/messages"] {
+    let fake = FakeConfig {
+        chunk_delay: Duration::from_millis(1500),
+        ..Default::default()
+    };
+    let abandoned = fake.abandoned.clone();
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1");
+    for (path, kind) in [
+        ("/v1/chat/completions", "stalled"),
+        ("/v1/messages", "timeout_error"),
+    ] {
         let (status, body) = call(
             app.clone(),
             path,
@@ -275,6 +276,7 @@ async fn a_generation_without_output_is_ended_after_the_stall_timeout() {
         )
         .await;
         assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{path}: {body}");
+        assert_eq!(body["error"]["type"], kind, "{body}");
         assert!(body.to_string().contains("no output for 1 s"), "{body}");
 
         let request = Request::builder()
@@ -294,12 +296,43 @@ async fn a_generation_without_output_is_ended_after_the_stall_timeout() {
         {
             output.push_str(std::str::from_utf8(&bytes.unwrap()).unwrap());
         }
-        assert!(output.contains("\"stalled\""), "{path}: {output}");
+        assert!(output.contains(&format!("\"{kind}\"")), "{path}: {output}");
         assert!(!output.contains("[DONE]") && !output.contains("message_stop"));
     }
-    // The ended requests no longer count as running.
+    // The backend saw every ended request go away, and none of them still counts as running.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(abandoned.load(std::sync::atomic::Ordering::Relaxed), 4);
     let status = s.status().await.unwrap();
     assert!(status.instances.iter().all(|i| i.in_flight == 0));
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
+async fn progress_keeps_a_long_generation_from_being_stalled() {
+    // Every chunk comes 0.6 s after the last; the work takes 3 s in all, three times the stall timeout.
+    let mut chunks = vec![Chunk::Progress; 3];
+    chunks.push(Chunk::Text("done".into()));
+    chunks.push(Chunk::Done {
+        finish_reason: "stop".into(),
+        input_tokens: 1,
+        output_tokens: 1,
+    });
+    let (app, s) = app_with(
+        FakeConfig {
+            chunk_delay: Duration::from_millis(600),
+            chunks,
+            ..Default::default()
+        },
+        vec![],
+        "stall_timeout_secs=1",
+    );
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["choices"][0]["message"]["content"], "done");
     s.shutdown().await;
 }
 #[tokio::test]
