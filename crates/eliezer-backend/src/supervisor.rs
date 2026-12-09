@@ -34,6 +34,8 @@ pub enum Error {
     /// The model file is missing or unreadable.
     ModelFile,
     Stopped,
+    /// The model sent nothing for this many seconds; the request was ended.
+    Stalled(u64),
 }
 #[derive(Clone)]
 pub struct Model {
@@ -412,9 +414,28 @@ impl Actor {
             Place::Cpu => spec.bytes.saturating_add(entry.model.host_bytes),
             Place::Gpu => spec.bytes,
         };
+        // The system memory this load needs: all of it on the CPU, the share beside the GPU otherwise.
+        let needed = match place {
+            Place::Cpu => entry.model.instance.bytes,
+            Place::Gpu => entry.model.host_bytes,
+        };
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
+            if needed > 0
+                && let Some(available) = eliezer_core::memory::available_memory()
+                && eliezer_core::memory::short_of_ram(needed, available)
+            {
+                tracing::warn!(
+                    event = "ram_short",
+                    model = %spec.model,
+                    needed_gb = needed as f64 / 1e9,
+                    available_gb = available as f64 / 1e9,
+                    "The model needs more system memory than is available; it will read its weights from disk again \
+                     and again and answer very slowly. Free memory (a full tmpfs such as /tmp counts) or move fewer \
+                     layers to the CPU"
+                );
+            }
             let result = backend.start(&spec).await;
             let _ = tx.send(Command::Started(spec.model.clone(), result)).await;
         });

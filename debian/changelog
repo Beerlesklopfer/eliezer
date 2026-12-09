@@ -1,6 +1,13 @@
 eliezer (0.6.0) UNRELEASED; urgency=low
 
   * Set the package version to 0.6.0, as requested.
+  * End a generation that sends nothing for `server.stall_timeout_secs` (default 900 s, 0 turns it off) with 504
+    `stalled` or a `stalled` error event, and free its slot: a Qwen4 that read its weights from disk again and again
+    (system memory taken by a full /tmp) held opencode's requests for an hour without a word.
+  * Warn at load when a model's share of system memory does not fit the memory the kernel reports as available
+    (`event="ram_short"`).
+  * Accept `reasoning_effort: "off"` as `none`; opencode sends it for Qwen4.
+  * Leave llama.cpp's "model has unused tensor" warnings out of the log (30 lines at every load of Qwen4).
   * Build against llama.cpp v1.1.1 (llama-cpp-2 from utilityai/llama-cpp-rs pull request 1207 until it is released): the first
     llama.cpp that loads Qwen4 (pre-tokenizer `qwen4`). The build scripts set `GGML_CUDA_FA=OFF`, because ROCm 7.2 cannot compile
     two flash attention kernels of this version for gfx1100 (llama.cpp #32930); no flash attention until that is fixed.

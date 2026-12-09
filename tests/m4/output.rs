@@ -456,3 +456,13 @@ fn multibyte_text_is_never_split() {
         &[text("Grüße ✓ 日本語"), tool(0, "f", "{\"s\":\"ÄÖ ✓\"}")],
     );
 }
+
+#[test]
+fn only_the_unused_tensor_lines_of_llama_cpp_are_noise() {
+    use eliezer_llamacpp::logs::is_noise;
+    assert!(is_noise(
+        "model has unused tensor blk.40.nextn.eh_proj.weight (size = 5767168 bytes) -- ignoring"
+    ));
+    assert!(!is_noise("Flash Attention not supported, set to disabled"));
+    assert!(!is_noise("failed to load model"));
+}

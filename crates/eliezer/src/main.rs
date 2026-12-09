@@ -367,6 +367,7 @@ async fn service_main() -> ExitCode {
                 .with_ansi(false),
         )
         .with(filter)
+        .with(QuietLlama)
         .try_init()
         .is_err()
     {
@@ -380,4 +381,48 @@ async fn service_main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Leaves llama.cpp's noise out of the log (see `eliezer_llamacpp::logs`).
+struct QuietLlama;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for QuietLlama {
+    fn event_enabled(
+        &self,
+        event: &tracing::Event<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        if event.metadata().target() != "llama-cpp-2" {
+            return true;
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        !is_llama_noise(&message.0)
+    }
+}
+
+/// The `message` field of an event.
+struct Message(String);
+
+impl tracing::field::Visit for Message {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push_str(value);
+        }
+    }
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+#[cfg(feature = "llamacpp")]
+fn is_llama_noise(message: &str) -> bool {
+    eliezer_llamacpp::logs::is_noise(message)
+}
+
+#[cfg(not(feature = "llamacpp"))]
+fn is_llama_noise(_: &str) -> bool {
+    false
 }

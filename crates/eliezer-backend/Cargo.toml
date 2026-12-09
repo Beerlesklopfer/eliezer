@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 tokio.workspace = true
 eliezer-core.workspace = true
+tracing.workspace = true
 
 [[test]]
 name = "fake_backend"

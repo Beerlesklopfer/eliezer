@@ -19,11 +19,16 @@ impl Clock for TestClock {
     }
 }
 fn app(fake: FakeConfig, keys: Vec<String>) -> (Router, Supervisor) {
+    app_with(fake, keys, "")
+}
+/// Like [`app`], with extra lines for the `[server]` table.
+fn app_with(fake: FakeConfig, keys: Vec<String>, server: &str) -> (Router, Supervisor) {
     let config = Arc::new(
-        Config::parse(
+        Config::parse(&format!(
             r#"
 [server]
 listen="127.0.0.1:1234"
+{server}
 [gpu]
 vendor="none"
 measure="none"
@@ -34,21 +39,21 @@ enabled=true
 [[model]]
 key="a"
 backend="mistralrs"
-source={hf="test/model"}
+source={{hf="test/model"}}
 kind="llm"
 size_gb=1.0
-arch={layers=2,kv_heads=2,head_dim=64}
-reasoning={options=["none","low","medium","high"],default="none"}
+arch={{layers=2,kv_heads=2,head_dim=64}}
+reasoning={{options=["none","low","medium","high"],default="none"}}
 [[model]]
 key="v"
 backend="mistralrs"
-source={hf="test/vision"}
+source={{hf="test/vision"}}
 kind="llm"
 size_gb=1.0
 vision=true
-arch={layers=2,kv_heads=2,head_dim=64}
-"#,
-        )
+arch={{layers=2,kv_heads=2,head_dim=64}}
+"#
+        ))
         .unwrap(),
     );
     let m = &config.model[0];
@@ -172,12 +177,20 @@ async fn management_and_both_chat_protocols() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(bad["error"]["type"], "not_found_error");
     let (status, _) = call(
-        app,
+        app.clone(),
         "/v1/chat/completions",
         Some(json!({"model":"a","messages":[],"reasoning_effort":"xhigh"})),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // "off" is accepted as "none".
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"reasoning_effort":"off"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     s.shutdown().await;
 }
 #[tokio::test]
@@ -241,6 +254,52 @@ async fn first_sse_frame_arrives_before_backend_finishes() {
             assert!(output.contains("prompt_tokens"));
         }
     }
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_generation_without_output_is_ended_after_the_stall_timeout() {
+    use futures_core::Stream;
+    let (app, s) = app_with(
+        FakeConfig {
+            chunk_delay: Duration::from_millis(1500),
+            ..Default::default()
+        },
+        vec![],
+        "stall_timeout_secs=1",
+    );
+    for path in ["/v1/chat/completions", "/v1/messages"] {
+        let (status, body) = call(
+            app.clone(),
+            path,
+            Some(json!({"model":"a","messages":[],"max_tokens":10})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{path}: {body}");
+        assert!(body.to_string().contains("no output for 1 s"), "{body}");
+
+        let request = Request::builder()
+            .uri(path)
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"model":"a","messages":[],"max_tokens":10,"stream":true}).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let mut output = String::new();
+        while let Some(bytes) =
+            std::future::poll_fn(|cx| std::pin::Pin::new(&mut stream).poll_next(cx)).await
+        {
+            output.push_str(std::str::from_utf8(&bytes.unwrap()).unwrap());
+        }
+        assert!(output.contains("\"stalled\""), "{path}: {output}");
+        assert!(!output.contains("[DONE]") && !output.contains("message_stop"));
+    }
+    // The ended requests no longer count as running.
+    let status = s.status().await.unwrap();
+    assert!(status.instances.iter().all(|i| i.in_flight == 0));
     s.shutdown().await;
 }
 #[tokio::test]

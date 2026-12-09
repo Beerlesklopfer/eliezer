@@ -235,6 +235,7 @@ fn error(error: Error, anth: bool) -> Response {
             "The request is invalid or does not fit the model's context window".to_owned(),
         ),
         Error::Stopped => (503, "unavailable", "Service is shutting down".to_owned()),
+        Error::Stalled(secs) => (504, "stalled", stalled_message(secs)),
     };
     failure(
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -243,6 +244,43 @@ fn error(error: Error, anth: bool) -> Response {
         anth,
     )
 }
+fn stalled_message(secs: u64) -> String {
+    format!(
+        "The model produced no output for {secs} s; the request was ended. The machine may be short of GPU or system memory"
+    )
+}
+
+/// What waiting for the next chunk of a generation gave.
+enum Awaited {
+    Chunk(Option<Result<Chunk, eliezer_backend::BackendError>>),
+    /// Nothing arrived within the stall timeout.
+    Stalled(u64),
+}
+
+/// Waits for the next chunk, at most `stall_secs` (0: without limit). On a stall the caller drops the receiver,
+/// which tells the backend to end the sequence.
+async fn next_chunk(
+    chunks: &mut mpsc::Receiver<Result<Chunk, eliezer_backend::BackendError>>,
+    stall_secs: u64,
+    model: &str,
+) -> Awaited {
+    if stall_secs == 0 {
+        return Awaited::Chunk(chunks.recv().await);
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(stall_secs), chunks.recv()).await {
+        Ok(chunk) => Awaited::Chunk(chunk),
+        Err(_) => {
+            tracing::warn!(
+                event = "stalled",
+                model,
+                stall_secs,
+                "The model produced no output within the stall timeout; the request was ended"
+            );
+            Awaited::Stalled(stall_secs)
+        }
+    }
+}
+
 /// Compares two secrets without stopping at the first differing byte, so the time taken does not
 /// tell a caller how much of a guess was right.
 fn same_secret(a: &[u8], b: &[u8]) -> bool {
@@ -1059,10 +1097,15 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
         );
     }
     if let Some(reasoning) = &model.reasoning {
-        let effort = body["reasoning_effort"]
+        let offered = |name: &str| reasoning.options.iter().any(|s| s == name);
+        let mut effort = body["reasoning_effort"]
             .as_str()
             .unwrap_or(&reasoning.default);
-        if !reasoning.options.iter().any(|s| s == effort) {
+        // "off" (Qwen4's own name, and what some clients send) means "none" unless the model lists it itself.
+        if effort == "off" && !offered("off") && offered("none") {
+            effort = "none";
+        }
+        if !offered(effort) {
             return failure(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -1124,7 +1167,13 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
     let mut thinking = String::new();
     let mut tools = std::collections::BTreeMap::new();
     let mut done = None;
-    while let Some(chunk) = chunks.recv().await {
+    let stall_secs = app.config.get().server.stall_timeout_secs;
+    loop {
+        let chunk = match next_chunk(&mut chunks, stall_secs, &spec.model).await {
+            Awaited::Chunk(Some(chunk)) => chunk,
+            Awaited::Chunk(None) => break,
+            Awaited::Stalled(secs) => return error(Error::Stalled(secs), anth),
+        };
         match chunk {
             Ok(Chunk::Text(value)) => text.push_str(&value),
             Ok(Chunk::Thinking(value)) => thinking.push_str(&value),
@@ -1230,10 +1279,16 @@ async fn stream_response(
     if anth && !send(&tx, Some("ping"), json!({"type":"ping"})).await {
         return;
     }
+    let stall_secs = app.config.get().server.stall_timeout_secs;
     loop {
-        let chunk = tokio::select! {_ = tx.closed()=>return,chunk=chunks.recv()=>chunk};
-        let Some(chunk) = chunk else {
-            break;
+        let next = tokio::select! {_ = tx.closed()=>return,next=next_chunk(&mut chunks, stall_secs, &model)=>next};
+        let chunk = match next {
+            Awaited::Chunk(Some(chunk)) => chunk,
+            Awaited::Chunk(None) => break,
+            Awaited::Stalled(secs) => {
+                let _=send(&tx,if anth {Some("error")}else{None},json!({"type":"error","error":{"type":"stalled","message":stalled_message(secs)}})).await;
+                return;
+            }
         };
         let chunk = match chunk {
             Ok(v) => v,

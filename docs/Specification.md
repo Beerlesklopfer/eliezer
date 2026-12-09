@@ -66,6 +66,7 @@ api_keys_file = "/etc/eliezer/keys" # optional; one line per key, 0600. If missi
 run_user = "eliezer"              # optional; account the service runs as; `--import` hands files to it
 run_group = "eliezer"             # optional; default: the primary group of run_user
 request_timeout_secs = 600
+stall_timeout_secs = 900          # a generation that sends nothing for this long ends with 504 `stalled` (0: never)
 
 [storage]
 models_dir = "/var/lib/eliezer/models" # shared store for all model components
@@ -298,7 +299,11 @@ the matching HTTP status. Messages never contain keys, tokens or paths outside t
   must be forwarded byte for byte, without buffering).
 - `reasoning_effort`: allowed values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. If a value is not in
   the model's `reasoning.options`, Eliezer answers with 400. If the field is missing, the model's
-  `reasoning.default` applies.
+  `reasoning.default` applies. `off` (Qwen4's name, sent by some clients) means `none` unless the model lists `off`
+  itself.
+- A chat or completion that receives nothing from the model for `server.stall_timeout_secs` is ended: without
+  streaming with 504 `stalled`, with streaming with an error event of type `stalled`; the model ends the sequence and
+  its slot becomes free. The first output after a long prompt on the CPU can take minutes, hence the generous default.
 - Streaming responses must deliver `usage` (prompt and output tokens) in the last chunk if
   `stream_options.include_usage` is set (MultiGPT computes tokens/s from it).
 - Tool calls (`tools`, `tool_calls`) are passed through unchanged; which model supports them
@@ -618,6 +623,10 @@ KV    = 2 × layers × KV heads × head dimension × 2 bytes (f16) × context
   GPU that share counts against `[cpu] ram_budget_gb` (idle CPU models are evicted for it, and a model whose share does
   not fit is refused rather than placed on the CPU); on the CPU the model is charged with its GPU share plus that share,
   i.e. its whole size. Without a RAM budget the share is not checked.
+- When a model starts, its share of system memory (all of it on the CPU) is compared with the kernel's
+  `MemAvailable` plus 2 GB headroom; if it does not fit, the log warns (`event="ram_short"`). The model still loads:
+  the share is read through the page cache, and without room the kernel reads it from disk again and again, so the
+  model answers very slowly. Memory in a tmpfs such as `/tmp` is not available.
 
 Example for testing: 48 layers, 4 KV heads, head dimension 128, context 32 768 → KV = 2·48·4·128·2·32768
 = 3 221 225 472 bytes (≈ 3.22 GB). With weights 17.3 GB and overhead 0.5 GB ≈ 21.02 GB.

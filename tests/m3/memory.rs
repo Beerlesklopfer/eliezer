@@ -202,3 +202,24 @@ default_context=32768
     // Files smaller than the share never go below zero.
     assert_eq!(host_bytes(&offload.model[0], 2, 20 * gb), 0);
 }
+
+#[test]
+fn available_memory_is_read_from_meminfo() {
+    use eliezer_core::memory::parse_mem_available;
+    let meminfo = "MemTotal:       65000000 kB\nMemFree:          500000 kB\nMemAvailable:   25523144 kB\nShmem:          17884032 kB\n";
+    assert_eq!(parse_mem_available(meminfo), Some(25_523_144 * 1024));
+    assert_eq!(parse_mem_available("MemTotal: 1 kB\n"), None);
+    assert_eq!(parse_mem_available("MemAvailable: lots\n"), None);
+}
+
+#[test]
+fn a_model_is_short_of_ram_when_its_share_and_the_headroom_do_not_fit() {
+    use eliezer_core::memory::{RAM_HEADROOM, short_of_ram};
+    let gb = 1_000_000_000;
+    // Qwen4 beside the GPU needs about 14 GB.
+    assert!(!short_of_ram(14 * gb, 25 * gb));
+    assert!(short_of_ram(14 * gb, 14 * gb + RAM_HEADROOM - 1));
+    assert!(!short_of_ram(14 * gb, 14 * gb + RAM_HEADROOM));
+    // A model without a share in system memory is never short.
+    assert!(!short_of_ram(0, 0));
+}
