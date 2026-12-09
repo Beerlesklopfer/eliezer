@@ -1,4 +1,7 @@
 use eliezer_core::scheduler::*;
+/// A clock reading long after every use in these tests, so that no grace period is still running.
+const LATER: u64 = 1_000_000_000;
+
 fn instance(key: &str, priority: i32, bytes: u64) -> Instance {
     Instance {
         key: key.into(),
@@ -150,26 +153,32 @@ fn placement_follows_the_image_priority() {
 fn image_priority_holds_while_an_image_model_loads_loaded_or_waits() {
     let mut image = instance("img", 1, 10);
     image.image = true;
-    assert!(image_priority(&[image.clone()], false));
+    assert!(image_priority(&[image.clone()], false, LATER));
     image.state = State::Loading;
-    assert!(image_priority(&[image.clone()], false));
+    assert!(image_priority(&[image.clone()], false, LATER));
     image.state = State::Unloaded;
-    assert!(!image_priority(&[image], false));
-    assert!(image_priority(&[], true));
-    assert!(!image_priority(&[instance("llm", 1, 1)], false));
+    assert!(!image_priority(&[image], false, LATER));
+    assert!(image_priority(&[], true, LATER));
+    assert!(!image_priority(&[instance("llm", 1, 1)], false, LATER));
 }
 #[test]
 fn an_idle_speech_model_gives_up_its_priority() {
     let mut speech = instance("stt", 1, 2);
     speech.image = true;
     speech.yields_when_idle = true;
-    assert!(!image_priority(&[speech.clone()], false));
+    assert!(!image_priority(&[speech.clone()], false, LATER));
     speech.in_flight = 1;
-    assert!(image_priority(&[speech.clone()], false));
+    assert!(image_priority(&[speech.clone()], false, LATER));
     speech.in_flight = 0;
     speech.state = State::Loading;
-    assert!(image_priority(&[speech.clone()], false));
+    assert!(image_priority(&[speech.clone()], false, LATER));
+    // Used within the grace period it keeps the priority (a voice conversation alternates models).
+    speech.state = State::Loaded;
+    speech.last_used_ms = LATER - YIELD_GRACE_MS + 1;
+    assert!(image_priority(&[speech.clone()], false, LATER));
+    speech.last_used_ms = LATER - YIELD_GRACE_MS;
+    assert!(!image_priority(&[speech.clone()], false, LATER));
     // A waiting speech request still keeps language models off the GPU.
     speech.state = State::Unloaded;
-    assert!(image_priority(&[speech], true));
+    assert!(image_priority(&[speech], true, LATER));
 }

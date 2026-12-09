@@ -78,15 +78,26 @@ impl Place {
     }
 }
 
-/// True while a diffusion model has priority on the GPU: one is loading or loaded, or a request
-/// for one is waiting. Diffusion cannot run on the CPU in a useful time, language models can.
-pub fn image_priority(instances: &[Instance], image_waiting: bool) -> bool {
+/// How long a speech, synthesis or music model keeps its GPU priority after its last use. A voice conversation
+/// alternates recognition, a language model and synthesis; without the grace the language model would be evicted and
+/// loaded again on every turn.
+pub const YIELD_GRACE_MS: u64 = 120_000;
+
+/// True while a model with exclusive GPU use has priority there: a diffusion model that is loading or loaded, a
+/// speech, synthesis or music model (`yields_when_idle`) only while it loads, has a request in flight or was used in
+/// the last [`YIELD_GRACE_MS`], or a request for any of them is waiting. Such models cannot run on the CPU in a useful
+/// time (whisper.cpp can, but is then not marked exclusive); language models can.
+pub fn image_priority(instances: &[Instance], image_waiting: bool, now_ms: u64) -> bool {
     image_waiting
         || instances.iter().any(|i| {
             i.image
                 && match i.state {
                     State::Loading => true,
-                    State::Loaded => !i.yields_when_idle || i.in_flight > 0,
+                    State::Loaded => {
+                        !i.yields_when_idle
+                            || i.in_flight > 0
+                            || now_ms.saturating_sub(i.last_used_ms) < YIELD_GRACE_MS
+                    }
                     _ => false,
                 }
         })
@@ -174,7 +185,13 @@ pub fn plan_load(instances: &[Instance], request: &Instance, free: u64) -> Plan 
     {
         potential = potential.saturating_add(i.bytes);
     }
-    let pending = instances.iter().any(|i| i.state == State::Unloading);
+    // Something is on its way out, or a conflicting model is still loading (it can be evicted or waited for once
+    // it is loaded): wait instead of refusing.
+    let pending = instances.iter().any(|i| i.state == State::Unloading)
+        || instances
+            .iter()
+            .filter(exclusive_conflict)
+            .any(|i| i.state == State::Loading);
     if (potential >= request.bytes
         && instances
             .iter()

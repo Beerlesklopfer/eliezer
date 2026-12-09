@@ -138,6 +138,10 @@ fn placing(ram_budget: u64) -> Supervisor {
 }
 /// `yields`: the exclusive model behaves like a speech model (gives up the GPU while idle), not like a diffusion model.
 fn placing_with(ram_budget: u64, yields: bool) -> Supervisor {
+    placing_full(ram_budget, yields, FakeConfig::default()).0
+}
+fn placing_full(ram_budget: u64, yields: bool, fake: FakeConfig) -> (Supervisor, Arc<TestClock>) {
+    let clock = Arc::new(TestClock::default());
     let image = Model {
         instance: Instance {
             image: true,
@@ -147,10 +151,10 @@ fn placing_with(ram_budget: u64, yields: bool) -> Supervisor {
         default_spec: model("img").default_spec,
         max_context: 4096,
     };
-    Supervisor::spawn(
+    let supervisor = Supervisor::spawn(
         vec![model("a"), model("b"), image],
-        Arc::new(FakeBackend::new(FakeConfig::default())),
-        Arc::new(TestClock::default()),
+        Arc::new(FakeBackend::new(fake)),
+        clock.clone(),
         Settings {
             budget: 10,
             ram_budget,
@@ -159,7 +163,8 @@ fn placing_with(ram_budget: u64, yields: bool) -> Supervisor {
             queue_max: 4,
             retry_ms: 30,
         },
-    )
+    );
+    (supervisor, clock)
 }
 async fn place_of(s: &Supervisor, key: &str) -> eliezer_core::scheduler::Place {
     let status = s.status().await.unwrap();
@@ -183,12 +188,42 @@ async fn a_language_model_goes_to_the_cpu_while_an_image_model_holds_the_gpu() {
 #[tokio::test]
 async fn a_language_model_evicts_an_idle_speech_model_instead_of_using_the_cpu() {
     use eliezer_core::scheduler::Place;
-    let s = placing_with(20, true);
+    let (s, clock) = placing_full(20, true, FakeConfig::default());
     s.load(model("img").default_spec).await.unwrap();
+    // Within the grace period after its last use the speech model keeps the GPU; a goes to the CPU.
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Cpu);
+    clock
+        .0
+        .store(eliezer_core::scheduler::YIELD_GRACE_MS, Ordering::Relaxed);
     s.load(model("a").default_spec).await.unwrap();
     assert_eq!(place_of(&s, "a").await, Place::Gpu);
     wait_state(&s, "img", State::Unloaded).await;
-    assert_eq!(s.status().await.unwrap().ram_used, 0);
+    // Only b, placed during the grace period, holds system memory.
+    assert_eq!(s.status().await.unwrap().ram_used, 6);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_model_waits_while_a_conflicting_model_is_still_loading() {
+    use eliezer_core::scheduler::Place;
+    // Without a RAM budget the language model needs the GPU the image model is loading onto: it waits for the load
+    // instead of being refused.
+    let (s, _clock) = placing_full(
+        0,
+        false,
+        FakeConfig {
+            load_delay: std::time::Duration::from_millis(40),
+            ..FakeConfig::default()
+        },
+    );
+    let loading = {
+        let s = s.clone();
+        tokio::spawn(async move { s.load(model("img").default_spec).await })
+    };
+    wait_state(&s, "img", State::Loading).await;
+    s.load(model("a").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "a").await, Place::Gpu);
+    loading.await.unwrap().unwrap();
     s.shutdown().await;
 }
 #[tokio::test]

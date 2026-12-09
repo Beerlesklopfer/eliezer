@@ -692,9 +692,12 @@ override it with the field `device`.
   evicting the image model or waiting for it. It also falls back to the CPU when it does not fit on the GPU
   even after eviction.
 - Speech recognition, speech synthesis and music models on the GPU take it one job at a time like diffusion models,
-  but they hold priority only while they load, run a job or have a request waiting. A loaded speech or music model
-  with nothing to do is evicted by a language model left to `auto`, which then takes the GPU instead of the CPU;
-  the speech model is loaded again with its next request.
+  but they hold priority only while they load, run a job, have a request waiting or were used in the last two
+  minutes (`YIELD_GRACE_MS`; a voice conversation alternates recognition, a language model and synthesis). A loaded
+  speech or music model with nothing to do after that is evicted by a language model left to `auto`, which then
+  takes the GPU instead of the CPU; the speech model is loaded again with its next request.
+- A model whose exclusive GPU conflict is still loading waits for that load (and then evicts or waits as usual)
+  instead of being refused.
 - The planner runs per pool: only the instances of one pool compete for its budget. A model is not moved
   between pools while loaded; it changes pool on the next load.
 - Without a RAM budget nothing is placed on the CPU and the behavior is as before.

@@ -353,6 +353,7 @@ impl Actor {
                     instance.priority = model.instance.priority;
                     instance.pinned = model.instance.pinned;
                     instance.image = model.instance.image;
+                    instance.yields_when_idle = model.instance.yields_when_idle;
                     if idle {
                         instance.bytes = model.instance.bytes;
                     }
@@ -527,7 +528,7 @@ impl Actor {
                         .get(model)
                         .is_some_and(|e| e.model.instance.image)
                 });
-                let priority = image_priority(&self.snapshot(), image_waiting);
+                let priority = image_priority(&self.snapshot(), image_waiting, self.clock.now_ms());
                 let mut place =
                     choose_place(pending.spec.device, request.image, cpu_enabled, priority);
                 let mut outcome = self.plan_in(place, &request);
