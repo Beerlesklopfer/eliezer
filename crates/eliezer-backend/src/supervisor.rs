@@ -45,6 +45,8 @@ pub struct Model {
     /// System memory the model needs beside its GPU share when it is placed on the GPU (expert weights kept in RAM,
     /// a table read from a further file of a split model); on the CPU it needs `bytes + host_bytes`. 0 for most models.
     pub host_bytes: u64,
+    /// The size of the model's files, which a model on the CPU maps from the page cache; 0 when unknown.
+    pub file_bytes: u64,
 }
 #[derive(Clone)]
 pub struct Settings {
@@ -411,7 +413,10 @@ impl Actor {
         });
     }
     fn start(&mut self, mut spec: LoadSpec, place: Place) {
-        // System memory the other models hold (their pages count as available to the kernel, but they need them).
+        // System memory the other models need from what the kernel reports as available: the file pages they map
+        // (counted as available, since the kernel could drop them, but they need them). Their KV caches and buffers
+        // are anonymous memory, already taken off `MemAvailable`. A GPU model's share beside the GPU is file pages; for
+        // a model on the CPU these are its files, or its whole size when they are not known.
         let others = self.ram_beside_gpu(&spec.model).saturating_add(
             self.entries
                 .values()
@@ -423,7 +428,13 @@ impl Actor {
                             State::Loaded | State::Loading | State::Unloading
                         )
                 })
-                .fold(0_u64, |sum, e| sum.saturating_add(e.model.instance.bytes)),
+                .fold(0_u64, |sum, e| {
+                    let mapped = match e.model.file_bytes {
+                        0 => e.model.instance.bytes,
+                        files => files.min(e.model.instance.bytes),
+                    };
+                    sum.saturating_add(mapped)
+                }),
         );
         let Some(entry) = self.entries.get_mut(&spec.model) else {
             return;

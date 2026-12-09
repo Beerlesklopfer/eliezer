@@ -86,6 +86,7 @@ fn env_kinds(models: &[(&str, f64, bool, &str)], fake: FakeConfig, keys: &[&str]
                 },
                 max_context: m.max_context,
                 host_bytes: 0,
+                file_bytes: 0,
             }
         })
         .collect();
@@ -938,6 +939,7 @@ async fn reconfigure_adds_removes_and_unloads_idle_models() {
             },
             max_context: 4096,
             host_bytes: 0,
+            file_bytes: 0,
         }
     };
     let settings = Settings {

@@ -134,6 +134,9 @@ impl Backend for RoutingBackend {
     fn health<'a>(&'a self, running: &'a Running) -> BackendFuture<'a, bool> {
         self.of(running).health(running)
     }
+    fn since_progress(&self, running: &Running) -> Option<std::time::Duration> {
+        self.of(running).since_progress(running)
+    }
     fn chat<'a>(
         &'a self,
         running: &'a Running,

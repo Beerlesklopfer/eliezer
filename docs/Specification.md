@@ -300,12 +300,15 @@ the matching HTTP status. Messages never contain keys, tokens or paths outside t
 - `reasoning_effort`: allowed values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. If a value is not in
   the model's `reasoning.options`, Eliezer answers with 400. If the field is missing, the model's
   `reasoning.default` applies. `off` (Qwen4's name, sent by some clients) means `none`.
-- A chat or completion that is not admitted by its model, or then hears nothing from it, for
-  `server.stall_timeout_secs` is ended: without streaming with 504 (`stalled`; Anthropic `timeout_error`), with
-  streaming with an error event of the same type. A model that reads a long prompt or writes a tool call (which is
-  sent whole) reports progress about once a second without showing it, so only a model that makes no progress is
-  stopped. The engine ends the sequence at its next batch; a model stuck inside one batch keeps its slot until that
-  batch returns, and later requests then end with the same error after the timeout.
+- A chat or completion that hears nothing from its model for `server.stall_timeout_secs` is ended: without
+  streaming with 504 (`stalled`; Anthropic `timeout_error`), with streaming with an error event of the same type. The
+  llamacpp engine tells every running request after each batch that it is alive, about once a second without
+  showing it, so a long prompt or a tool call (which is sent whole) is not mistaken for a stall; other runtimes send
+  nothing between chunks. A request waiting for a free slot of its model waits as long as the model makes progress on
+  the requests ahead (the llamacpp engine reports when it last decoded a batch); it is ended only when the model made
+  no progress for the timeout, or, with a runtime that cannot tell, when the timeout passes. The engine ends a
+  sequence whose client left at its next batch and skips a waiting request whose client left; a model stuck inside one
+  batch keeps its slot until that batch returns.
 - Streaming responses must deliver `usage` (prompt and output tokens) in the last chunk if
   `stream_options.include_usage` is set (MultiGPT computes tokens/s from it).
 - Tool calls (`tools`, `tool_calls`) are passed through unchanged; which model supports them
@@ -637,8 +640,10 @@ KV    = 2 × layers × KV heads × head dimension × 2 bytes (f16) × context
   too, and busy ones waited for. A changed share applies from the next load. Without a RAM budget the share is not
   checked. The estimate endpoint (section 5.3) reports the share and charges it the same way.
 - When a model starts, its share of system memory (all of it on the CPU) plus 2 GB headroom is compared with the
-  kernel's `MemAvailable` minus the system memory the other loaded models need (their pages count as available to the
-  kernel); if it does not fit, the log warns (`event="ram_short"`). The model still loads:
+  kernel's `MemAvailable` minus the file pages the other loaded models map (counted as available, as the kernel could
+  drop them, but they need them): the shares of GPU models and the files of CPU models, or a CPU model's whole size
+  when its files are unknown; their KV caches are anonymous memory, already taken off `MemAvailable`. If it does not
+  fit, the log warns (`event="ram_short"`). The model still loads:
   the share is read through the page cache, and without room the kernel reads it from disk again and again, so the
   model answers very slowly. Memory in a tmpfs such as `/tmp` is not available.
 

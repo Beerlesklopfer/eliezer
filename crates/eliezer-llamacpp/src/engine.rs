@@ -61,6 +61,32 @@ pub(crate) struct Setup {
     pub projector: Option<PathBuf>,
     /// Keep the expert weights of the first N layers in system memory (llama.cpp `--n-cpu-moe`).
     pub cpu_moe_layers: Option<u32>,
+    /// When the engine last decoded a batch, for requests waiting for a slot.
+    pub progress: std::sync::Arc<Progress>,
+}
+
+/// When an engine last made progress: a decoded batch, for any of its requests.
+pub(crate) struct Progress {
+    epoch: std::time::Instant,
+    last_ms: std::sync::atomic::AtomicU64,
+}
+impl Progress {
+    pub fn new() -> Self {
+        Self {
+            epoch: std::time::Instant::now(),
+            last_ms: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+    fn mark(&self) {
+        let now = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_ms.store(now, Ordering::Relaxed);
+    }
+    /// Time since the last decoded batch (or since the model was loaded).
+    pub fn since(&self) -> Duration {
+        self.epoch
+            .elapsed()
+            .saturating_sub(Duration::from_millis(self.last_ms.load(Ordering::Relaxed)))
+    }
 }
 
 pub(crate) struct Job {
@@ -81,6 +107,7 @@ pub(crate) enum Cmd {
 }
 
 pub(crate) struct Worker {
+    pub progress: std::sync::Arc<Progress>,
     pub cmd: std_mpsc::Sender<Cmd>,
     pub join: std::thread::JoinHandle<()>,
     pub alive: std::sync::Arc<AtomicBool>,
@@ -114,6 +141,7 @@ pub(crate) async fn spawn(setup: Setup) -> Result<Worker, BackendError> {
     let (ready_tx, ready_rx) = oneshot::channel();
     let alive = std::sync::Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
+    let progress = setup.progress.clone();
     let join = std::thread::Builder::new()
         .name(format!("llama-{}", setup.key))
         .spawn(move || {
@@ -127,7 +155,12 @@ pub(crate) async fn spawn(setup: Setup) -> Result<Worker, BackendError> {
         })
         .map_err(|_| BackendError::Unavailable)?;
     match ready_rx.await {
-        Ok(Ok(())) => Ok(Worker { cmd, join, alive }),
+        Ok(Ok(())) => Ok(Worker {
+            progress,
+            cmd,
+            join,
+            alive,
+        }),
         Ok(Err(error)) => {
             let _ = tokio::task::spawn_blocking(move || join.join()).await;
             Err(error)
@@ -205,6 +238,7 @@ fn worker(
         millis = started.elapsed().as_millis() as u64,
         "Model loaded"
     );
+    setup.progress.mark();
     let _ = ready.send(Ok(()));
     match prompting {
         None => embed_loop(&model, &mut context, commands),
@@ -492,6 +526,10 @@ fn chat_loop(
             let Some(job) = pending.pop_front() else {
                 break;
             };
+            // A client that gave up waiting (the stall timeout ended its request) needs no prompt read for it.
+            if job.tx.is_closed() {
+                continue;
+            }
             admit(
                 model,
                 context,
@@ -579,8 +617,10 @@ fn chat_loop(
                 let token = seq.sampler.sample(context, at);
                 accept(model, seq, token);
             }
-            // A sequence that is reading its prompt or writing a tool call says that it is alive. Never waits: a
-            // full channel means the client is behind anyway.
+            setup.progress.mark();
+            // Every unfinished sequence hears that the engine is alive (one that sat out this batch too, waiting for
+            // its client or for budget): it covers a sequence reading its prompt or writing a tool call, which sends
+            // nothing else. Never waits: a full channel means the client is behind anyway.
             for seq in slots.iter_mut().filter_map(|s| s.seq.as_mut()) {
                 if seq.finish.is_none() && seq.signalled.elapsed() >= PROGRESS_EVERY {
                     seq.signalled = std::time::Instant::now();

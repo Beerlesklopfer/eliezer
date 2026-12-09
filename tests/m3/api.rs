@@ -94,6 +94,7 @@ arch={{layers=2,kv_heads=2,head_dim=64}}
             },
             max_context: m.max_context,
             host_bytes: host,
+            file_bytes: 0,
         }],
         backend.clone(),
         Arc::new(TestClock),
@@ -317,6 +318,48 @@ async fn a_generation_without_output_is_ended_after_the_stall_timeout() {
     assert_eq!(abandoned.load(std::sync::atomic::Ordering::Relaxed), 4);
     let status = s.status().await.unwrap();
     assert!(status.instances.iter().all(|i| i.in_flight == 0));
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_slot_behind_a_working_model_is_no_stall() {
+    // The model admits the request only after 5 s, five times the stall timeout, but it keeps making progress on
+    // the requests ahead.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let fake = FakeConfig {
+        admit_gate: Some(gate.clone()),
+        since_progress: Some(Duration::ZERO),
+        ..Default::default()
+    };
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        gate.add_permits(1);
+    });
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_slot_of_a_model_that_makes_no_progress_is_a_stall() {
+    let fake = FakeConfig {
+        admit_gate: Some(Arc::new(tokio::sync::Semaphore::new(0))),
+        since_progress: Some(Duration::from_secs(2)),
+        ..Default::default()
+    };
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["error"]["type"], "stalled", "{body}");
     s.shutdown().await;
 }
 #[tokio::test(start_paused = true)]

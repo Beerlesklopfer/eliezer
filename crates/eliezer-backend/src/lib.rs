@@ -203,6 +203,11 @@ pub trait Backend: Send + Sync {
     fn start<'a>(&'a self, spec: &'a LoadSpec) -> BackendFuture<'a, Running>;
     fn stop<'a>(&'a self, running: &'a Running) -> BackendFuture<'a, ()>;
     fn health<'a>(&'a self, running: &'a Running) -> BackendFuture<'a, bool>;
+    /// How long ago the instance last made progress on any of its requests, for a request waiting to be admitted
+    /// behind them; `None` when the runtime cannot tell (then the wait counts as a stall).
+    fn since_progress(&self, _: &Running) -> Option<Duration> {
+        None
+    }
     fn chat<'a>(
         &'a self,
         running: &'a Running,
@@ -244,6 +249,10 @@ pub struct FakeConfig {
     pub crash_after: Option<usize>,
     /// Counts the generations whose client went away before the last chunk (for tests of cancellation).
     pub abandoned: Arc<std::sync::atomic::AtomicUsize>,
+    /// A chat request waits for a permit here before it is admitted (a model busy with other requests).
+    pub admit_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// What `since_progress` reports.
+    pub since_progress: Option<Duration>,
 }
 impl Default for FakeConfig {
     fn default() -> Self {
@@ -262,6 +271,8 @@ impl Default for FakeConfig {
             missing_file: false,
             crash_after: None,
             abandoned: Arc::default(),
+            admit_gate: None,
+            since_progress: None,
         }
     }
 }
@@ -312,6 +323,9 @@ impl Backend for FakeBackend {
     fn health<'a>(&'a self, running: &'a Running) -> BackendFuture<'a, bool> {
         Box::pin(async move { Ok(running.is_alive()) })
     }
+    fn since_progress(&self, _: &Running) -> Option<Duration> {
+        self.config.since_progress
+    }
     fn chat<'a>(
         &'a self,
         running: &'a Running,
@@ -323,6 +337,12 @@ impl Backend for FakeBackend {
             }
             if request.model != running.spec.model {
                 return Err(BackendError::InvalidRequest);
+            }
+            if let Some(gate) = &self.config.admit_gate {
+                gate.acquire()
+                    .await
+                    .map_err(|_| BackendError::Unavailable)?
+                    .forget();
             }
             let (tx, rx) = mpsc::channel(1);
             let config = self.config.clone();

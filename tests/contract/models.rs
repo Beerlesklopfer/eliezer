@@ -154,6 +154,7 @@ reasoning={options=["none","low","medium","high"],default="none"}
             },
             max_context: m.max_context,
             host_bytes: 0,
+            file_bytes: 0,
         }],
         backend.clone(),
         Arc::new(TestClock),

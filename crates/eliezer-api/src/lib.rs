@@ -1184,23 +1184,34 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
         input: body.to_string(),
         reasoning: body["reasoning_effort"].as_str().map(str::to_owned),
     };
-    // Admission waits for a free slot of the model; a model stuck in its work never frees one, so the same stall
-    // timeout applies.
+    // Admission waits for a free slot of the model. Waiting behind requests the model is working on is no stall; a
+    // model stuck in its work never frees a slot, so the wait ends once the model made no progress on any request for
+    // the stall timeout (or, for a runtime that cannot tell, once the timeout passes).
     let stall_secs = app.config.get().server.stall_timeout_secs;
     let admitted = app.supervisor.chat(&lease, request, app.backend.as_ref());
     let admitted = if stall_secs == 0 {
         admitted.await
     } else {
-        match tokio::time::timeout(std::time::Duration::from_secs(stall_secs), admitted).await {
-            Ok(result) => result,
-            Err(_) => {
-                tracing::warn!(
-                    event = "stalled",
-                    model = %spec.model,
-                    stall_secs,
-                    "The model admitted no request within the stall timeout; the request was ended"
-                );
-                return error(Error::Stalled(stall_secs), anth);
+        let limit = std::time::Duration::from_secs(stall_secs);
+        tokio::pin!(admitted);
+        loop {
+            match tokio::time::timeout(limit, &mut admitted).await {
+                Ok(result) => break result,
+                Err(_)
+                    if app
+                        .backend
+                        .since_progress(&lease.running)
+                        .is_some_and(|since| since < limit) => {}
+                Err(_) => {
+                    tracing::warn!(
+                        event = "stalled",
+                        model = %spec.model,
+                        stall_secs,
+                        "The model admitted no request and made no progress within the stall timeout; the request \
+                         was ended"
+                    );
+                    return error(Error::Stalled(stall_secs), anth);
+                }
             }
         }
     };

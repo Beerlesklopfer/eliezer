@@ -96,6 +96,7 @@ fn model(key: &str) -> Model {
         },
         max_context: 32768,
         host_bytes: 0,
+        file_bytes: 0,
     }
 }
 
