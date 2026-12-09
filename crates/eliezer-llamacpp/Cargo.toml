@@ -27,8 +27,9 @@ minijinja.workspace = true
 minijinja-contrib.workspace = true
 tracing.workspace = true
 base64.workspace = true
-# Pull request utilityai/llama-cpp-rs#1207 (llama.cpp v1.1.1, the first with Qwen4); back to crates.io once it is released
-llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "b48b08f8216dad978b6912cb5ee9a305352a56fa", default-features = false, optional = true }
+# Pull request utilityai/llama-cpp-rs#1207 (llama.cpp v1.1.1, the first with Qwen4); back to crates.io once it is released.
+# The commit is mirrored on a branch of our own fork, so a rebase of the pull request cannot take it away.
+llama-cpp-2 = { git = "https://github.com/Beerlesklopfer/llama-cpp-rs", rev = "b48b08f8216dad978b6912cb5ee9a305352a56fa", default-features = false, optional = true }
 
 [[test]]
 name = "template"

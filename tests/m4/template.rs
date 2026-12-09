@@ -87,6 +87,24 @@ fn broken_source_is_a_compile_error() {
 }
 
 #[test]
+fn every_fixture_passes_the_load_check() {
+    for source in [
+        QWEN_CODER, QWEN_38, GPT_OSS, GEMMA_4, MISTRAL, OLMOCR, QWEN_4,
+    ] {
+        compile(source).check().expect("a usable template");
+    }
+}
+
+#[test]
+fn a_template_that_compiles_but_never_renders_fails_the_load_check() {
+    // An unknown filter is found only when the template renders.
+    let template = compile("{{ messages | no_such_filter }}");
+    assert!(template.check().is_err());
+    let template = compile("{{ raise_exception('never') }}");
+    assert!(template.check().is_err());
+}
+
+#[test]
 fn generation_prompts_carry_the_assistant_opener() {
     let messages = simple_conversation();
     let user_only = &messages[1..];
