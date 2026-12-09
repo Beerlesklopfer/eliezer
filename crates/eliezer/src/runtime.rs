@@ -78,6 +78,7 @@ fn models(config: &Config) -> Vec<Model> {
             tracing::warn!(event = "model_skipped", key = %m.key, "Memory requirement cannot be calculated; model skipped");
             continue;
         };
+        let (host_bytes, file_bytes) = host_share(m);
         out.push(Model {
             instance: Instance {
                 key: m.key.clone(),
@@ -101,19 +102,21 @@ fn models(config: &Config) -> Vec<Model> {
                 device: m.device,
             },
             max_context: m.max_context,
-            host_bytes: host_share(m),
+            host_bytes,
+            file_bytes,
         });
     }
     out
 }
 
-/// RAM a llama.cpp model needs beside its GPU share, from the sizes of all its files (every part of a split model).
-fn host_share(m: &eliezer_core::config::ModelConfig) -> u64 {
+/// RAM a llama.cpp model needs beside its GPU share, from the sizes of all its files (every part of a split model),
+/// and the size of those files; both 0 for other models.
+fn host_share(m: &eliezer_core::config::ModelConfig) -> (u64, u64) {
     if m.backend != eliezer_core::config::BackendKind::Llamacpp {
-        return 0;
+        return (0, 0);
     }
     let Some(file) = m.source.file.as_ref() else {
-        return 0;
+        return (0, 0);
     };
     let parts = memory::split_parts(file);
     let files = parts
@@ -131,7 +134,7 @@ fn host_share(m: &eliezer_core::config::ModelConfig) -> u64 {
     if bytes > 0 {
         tracing::info!(model = %m.key, ram_gb = bytes as f64 / 1e9, "Model needs system memory beside its GPU share");
     }
-    bytes
+    (bytes, files)
 }
 
 /// The runtimes that serve models: embedded llama.cpp (when compiled in) for language and embedding models and

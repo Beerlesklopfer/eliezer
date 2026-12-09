@@ -22,6 +22,8 @@ futures-core.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true
+# test-util: tests of timeouts run on a paused clock instead of waiting.
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [[test]]

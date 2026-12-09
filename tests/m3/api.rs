@@ -19,10 +19,17 @@ impl Clock for TestClock {
     }
 }
 fn app(fake: FakeConfig, keys: Vec<String>) -> (Router, Supervisor) {
-    app_with(fake, keys, 0, 0)
+    app_with(fake, keys, "", 0, 0)
 }
-/// `ram_gb`: a RAM budget (with 1 GB reserve), 0 for none; `host`: model a's share beside the GPU in bytes.
-fn app_with(fake: FakeConfig, keys: Vec<String>, ram_gb: u32, host: u64) -> (Router, Supervisor) {
+/// Like [`app`]: `server`, extra lines for the `[server]` table; `ram_gb`, a RAM budget (with 1 GB reserve), 0 for
+/// none; `host`, model a's share beside the GPU in bytes.
+fn app_with(
+    fake: FakeConfig,
+    keys: Vec<String>,
+    server: &str,
+    ram_gb: u32,
+    host: u64,
+) -> (Router, Supervisor) {
     let cpu = if ram_gb > 0 {
         format!("[cpu]\nram_budget_gb={ram_gb}.0\nreserve_gb=1.0\n")
     } else {
@@ -34,6 +41,7 @@ fn app_with(fake: FakeConfig, keys: Vec<String>, ram_gb: u32, host: u64) -> (Rou
 {cpu}
 [server]
 listen="127.0.0.1:1234"
+{server}
 [gpu]
 vendor="none"
 measure="none"
@@ -57,7 +65,7 @@ kind="llm"
 size_gb=1.0
 vision=true
 arch={{layers=2,kv_heads=2,head_dim=64}}
-"#,
+"#
         ))
         .unwrap(),
     );
@@ -86,6 +94,7 @@ arch={{layers=2,kv_heads=2,head_dim=64}}
             },
             max_context: m.max_context,
             host_bytes: host,
+            file_bytes: 0,
         }],
         backend.clone(),
         Arc::new(TestClock),
@@ -182,12 +191,20 @@ async fn management_and_both_chat_protocols() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(bad["error"]["type"], "not_found_error");
     let (status, _) = call(
-        app,
+        app.clone(),
         "/v1/chat/completions",
         Some(json!({"model":"a","messages":[],"reasoning_effort":"xhigh"})),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // "off" is accepted as "none".
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"reasoning_effort":"off"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     s.shutdown().await;
 }
 #[tokio::test]
@@ -253,6 +270,147 @@ async fn first_sse_frame_arrives_before_backend_finishes() {
     }
     s.shutdown().await;
 }
+#[tokio::test(start_paused = true)]
+async fn a_generation_without_output_is_ended_after_the_stall_timeout() {
+    use futures_core::Stream;
+    let fake = FakeConfig {
+        chunk_delay: Duration::from_millis(1500),
+        ..Default::default()
+    };
+    let abandoned = fake.abandoned.clone();
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
+    for (path, kind) in [
+        ("/v1/chat/completions", "stalled"),
+        ("/v1/messages", "timeout_error"),
+    ] {
+        let (status, body) = call(
+            app.clone(),
+            path,
+            Some(json!({"model":"a","messages":[],"max_tokens":10})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{path}: {body}");
+        assert_eq!(body["error"]["type"], kind, "{body}");
+        assert!(body.to_string().contains("no output for 1 s"), "{body}");
+
+        let request = Request::builder()
+            .uri(path)
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"model":"a","messages":[],"max_tokens":10,"stream":true}).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let mut output = String::new();
+        while let Some(bytes) =
+            std::future::poll_fn(|cx| std::pin::Pin::new(&mut stream).poll_next(cx)).await
+        {
+            output.push_str(std::str::from_utf8(&bytes.unwrap()).unwrap());
+        }
+        assert!(output.contains(&format!("\"{kind}\"")), "{path}: {output}");
+        assert!(!output.contains("[DONE]") && !output.contains("message_stop"));
+    }
+    // The backend saw every ended request go away, and none of them still counts as running.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(abandoned.load(std::sync::atomic::Ordering::Relaxed), 4);
+    let status = s.status().await.unwrap();
+    assert!(status.instances.iter().all(|i| i.in_flight == 0));
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_slot_behind_a_working_model_is_no_stall() {
+    // The model admits the request only after 5 s, five times the stall timeout, but it keeps making progress on
+    // the requests ahead.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let fake = FakeConfig {
+        admit_gate: Some(gate.clone()),
+        since_progress: Some(Duration::ZERO),
+        ..Default::default()
+    };
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        gate.add_permits(1);
+    });
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_slot_of_a_model_that_makes_no_progress_is_a_stall() {
+    let fake = FakeConfig {
+        admit_gate: Some(Arc::new(tokio::sync::Semaphore::new(0))),
+        since_progress: Some(Duration::from_secs(2)),
+        ..Default::default()
+    };
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["error"]["type"], "stalled", "{body}");
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_slot_of_a_backend_without_progress_reports_is_a_stall() {
+    // A backend that cannot say when it last made progress gets the plain limit.
+    let fake = FakeConfig {
+        admit_gate: Some(Arc::new(tokio::sync::Semaphore::new(0))),
+        ..Default::default()
+    };
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["error"]["type"], "stalled", "{body}");
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
+async fn progress_keeps_a_long_generation_from_being_stalled() {
+    // Every chunk comes 0.6 s after the last; the work takes 3 s in all, three times the stall timeout.
+    let mut chunks = vec![Chunk::Progress; 3];
+    chunks.push(Chunk::Text("done".into()));
+    chunks.push(Chunk::Done {
+        finish_reason: "stop".into(),
+        input_tokens: 1,
+        output_tokens: 1,
+    });
+    let (app, s) = app_with(
+        FakeConfig {
+            chunk_delay: Duration::from_millis(600),
+            chunks,
+            ..Default::default()
+        },
+        vec![],
+        "stall_timeout_secs=1",
+        0,
+        0,
+    );
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["choices"][0]["message"]["content"], "done");
+    s.shutdown().await;
+}
 #[tokio::test]
 async fn estimate_reports_the_calculated_memory_with_its_parts() {
     let (app, s) = app(Default::default(), vec![]);
@@ -311,7 +469,7 @@ async fn estimate_charges_the_ram_share_beside_the_gpu() {
         .1
     };
     // 2 GB beside the GPU, 9 GB of RAM: on the CPU it needs its size plus the share.
-    let (app, s) = app_with(Default::default(), vec![], 10, 2_000_000_000);
+    let (app, s) = app_with(Default::default(), vec![], "", 10, 2_000_000_000);
     let body = estimate(app.clone()).await;
     let total = body["estimate"]["total_bytes"].as_u64().unwrap();
     assert_eq!(body["estimate"]["host_bytes"], 2_000_000_000_u64);
@@ -323,7 +481,7 @@ async fn estimate_charges_the_ram_share_beside_the_gpu() {
     assert_eq!(cpu["fits_now"], true);
     s.shutdown().await;
     // A share larger than the RAM budget does not fit on the GPU either, although the GPU has room.
-    let (app, s) = app_with(Default::default(), vec![], 10, 10_000_000_000);
+    let (app, s) = app_with(Default::default(), vec![], "", 10, 10_000_000_000);
     let body = estimate(app).await;
     assert_eq!(body["pools"]["gpu"]["fits_budget"], false);
     assert_eq!(body["pools"]["gpu"]["fits_now"], false);

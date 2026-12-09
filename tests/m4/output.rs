@@ -458,6 +458,16 @@ fn multibyte_text_is_never_split() {
 }
 
 #[test]
+fn only_the_unused_tensor_lines_of_llama_cpp_are_noise() {
+    use eliezer_llamacpp::logs::is_noise;
+    assert!(is_noise(
+        "model has unused tensor blk.40.nextn.eh_proj.weight (size = 5767168 bytes) -- ignoring"
+    ));
+    assert!(!is_noise("Flash Attention not supported, set to disabled"));
+    assert!(!is_noise("failed to load model"));
+}
+
+#[test]
 fn two_bare_calls_in_a_row_are_two_calls() {
     let input = "<function=read>\n<parameter=path>\na.txt\n</parameter>\n</function>\n<function=read>\n<parameter=path>\nb.txt\n</parameter>\n</function>";
     let expected = vec![

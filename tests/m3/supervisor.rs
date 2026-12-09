@@ -32,6 +32,7 @@ fn model(key: &str) -> Model {
         },
         max_context: 4096,
         host_bytes: 0,
+        file_bytes: 0,
     }
 }
 fn setup(config: FakeConfig) -> (Supervisor, Arc<TestClock>) {
@@ -142,6 +143,7 @@ fn placing(ram_budget: u64) -> Supervisor {
         default_spec: model("img").default_spec,
         max_context: 4096,
         host_bytes: 0,
+        file_bytes: 0,
     };
     Supervisor::spawn(
         vec![model("a"), model("b"), image],
@@ -324,6 +326,7 @@ async fn a_failed_picture_does_not_take_the_model_down_while_its_program_answers
 fn with_ram_share(ram_budget: u64, host: u64) -> Supervisor {
     let big = Model {
         host_bytes: host,
+        file_bytes: 0,
         ..model("big")
     };
     Supervisor::spawn(
@@ -410,6 +413,7 @@ fn settings(budget: u64, ram_budget: u64) -> Settings {
 fn shared(key: &str, host: u64) -> Model {
     Model {
         host_bytes: host,
+        file_bytes: 0,
         ..model(key)
     }
 }

@@ -34,6 +34,8 @@ pub enum Error {
     /// The model file is missing or unreadable.
     ModelFile,
     Stopped,
+    /// The model sent nothing for this many seconds; the request was ended.
+    Stalled(u64),
 }
 #[derive(Clone)]
 pub struct Model {
@@ -43,6 +45,8 @@ pub struct Model {
     /// System memory the model needs beside its GPU share when it is placed on the GPU (expert weights kept in RAM,
     /// a table read from a further file of a split model); on the CPU it needs `bytes + host_bytes`. 0 for most models.
     pub host_bytes: u64,
+    /// The size of the model's files, which a model on the CPU maps from the page cache; 0 when unknown.
+    pub file_bytes: u64,
 }
 #[derive(Clone)]
 pub struct Settings {
@@ -409,6 +413,29 @@ impl Actor {
         });
     }
     fn start(&mut self, mut spec: LoadSpec, place: Place) {
+        // System memory the other models need from what the kernel reports as available: the file pages they map
+        // (counted as available, since the kernel could drop them, but they need them). Their KV caches and buffers
+        // are anonymous memory, already taken off `MemAvailable`. A GPU model's share beside the GPU is file pages; for
+        // a model on the CPU these are its files, or its whole size when they are not known.
+        let others = self.ram_beside_gpu(&spec.model).saturating_add(
+            self.entries
+                .values()
+                .filter(|e| {
+                    e.place == Place::Cpu
+                        && e.model.instance.key != spec.model
+                        && matches!(
+                            e.model.instance.state,
+                            State::Loaded | State::Loading | State::Unloading
+                        )
+                })
+                .fold(0_u64, |sum, e| {
+                    let mapped = match e.model.file_bytes {
+                        0 => e.model.instance.bytes,
+                        files => files.min(e.model.instance.bytes),
+                    };
+                    sum.saturating_add(mapped)
+                }),
+        );
         let Some(entry) = self.entries.get_mut(&spec.model) else {
             return;
         };
@@ -422,9 +449,36 @@ impl Actor {
             Place::Cpu => spec.bytes.saturating_add(entry.model.host_bytes),
             Place::Gpu => spec.bytes,
         };
+        // The system memory this load needs: all of it on the CPU, the share beside the GPU otherwise.
+        let needed = match place {
+            Place::Cpu => entry.model.instance.bytes,
+            Place::Gpu => entry.model.host_bytes,
+        };
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
+            let available = if needed > 0 {
+                tokio::task::spawn_blocking(eliezer_core::memory::available_memory)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if let Some(available) = available.map(|a| a.saturating_sub(others))
+                && eliezer_core::memory::short_of_ram(needed, available)
+            {
+                tracing::warn!(
+                    event = "ram_short",
+                    model = %spec.model,
+                    needed_gb = needed as f64 / 1e9,
+                    available_gb = available as f64 / 1e9,
+                    other_models_gb = others as f64 / 1e9,
+                    "The model needs more system memory than is available; it will read its weights from disk again \
+                     and again and answer very slowly. Free memory (a full tmpfs such as /tmp counts) or move fewer \
+                     layers to the CPU"
+                );
+            }
             let result = backend.start(&spec).await;
             let _ = tx.send(Command::Started(spec.model.clone(), result)).await;
         });

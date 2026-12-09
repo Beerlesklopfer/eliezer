@@ -301,3 +301,29 @@ pub fn available(budget: u64, reserve: u64, total: u64, used: u64, leases: u64, 
         .saturating_sub(reserve)
         .saturating_sub(leases.max(used.saturating_sub(own)))
 }
+
+/// Room the rest of the machine keeps beside a model's share of system memory, when the share is checked at load.
+pub const RAM_HEADROOM: u64 = 2_000_000_000;
+
+/// `MemAvailable` of a `/proc/meminfo` text, in bytes. Memory in a tmpfs (`/tmp` on many systems) is not part of it.
+pub fn parse_mem_available(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let kib = line
+            .strip_prefix("MemAvailable:")?
+            .trim()
+            .strip_suffix("kB")?
+            .trim();
+        kib.parse::<u64>().ok()?.checked_mul(1024)
+    })
+}
+
+/// The system memory the kernel considers available now, if it can be read (Linux).
+pub fn available_memory() -> Option<u64> {
+    parse_mem_available(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+/// Whether a model that needs `needed` bytes of system memory is short of it: then the kernel drops its pages and
+/// reads them from disk again and again, and generation crawls.
+pub fn short_of_ram(needed: u64, available: u64) -> bool {
+    needed > 0 && needed.saturating_add(RAM_HEADROOM) > available
+}
