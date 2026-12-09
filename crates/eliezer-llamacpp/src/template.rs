@@ -185,6 +185,66 @@ pub fn strict_alternation(messages: &[Json]) -> Vec<Json> {
         .collect()
 }
 
+/// Hugging Face transformers knows `{% generation %}` … `{% endgeneration %}`, which only marks the assistant's
+/// tokens for training masks and renders its body unchanged in a scope of its own (Qwen4 uses it); minijinja does not
+/// know the statement. It becomes `{% with %}` … `{% endwith %}`, which renders the same, keeps a `{% set %}` inside
+/// from leaking out, and keeps the whitespace control (`{%-`, `-%}`, `{%+`, `+%}`) of the original tags. Comments
+/// (`{# #}`) and expressions (`{{ }}`) are skipped whole. Otherwise the rewrite is lexical, without reading string
+/// literals: a tag spelled out inside a string literal of a statement or in a `{% raw %}` block is rewritten too, an
+/// expression ends at the first `}}` even inside a string or a nested dict (`{{ '}}{% generation %}' }}` rewrites the
+/// tag in the string), and a `%}` inside a string ends its statement early. No known template does any of this.
+fn without_generation_tags(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tag = &rest[start..];
+        // Comments and expressions are copied whole, so that a `{%` written inside them is no tag.
+        let skipped = [("{#", "#}"), ("{{", "}}")]
+            .into_iter()
+            .find(|(open, _)| tag.starts_with(open));
+        if let Some((_, close)) = skipped {
+            let end = tag[2..]
+                .find(close)
+                .map_or(tag.len(), |e| e + 2 + close.len());
+            out.push_str(&tag[..end]);
+            rest = &tag[end..];
+            continue;
+        }
+        if !tag.starts_with("{%") {
+            out.push('{');
+            rest = &tag[1..];
+            continue;
+        }
+        // Searched after the opening, so that `{%}` does not close itself.
+        let Some(end) = tag[2..].find("%}").map(|e| e + 2) else {
+            out.push_str(tag);
+            return out;
+        };
+        let inner = &tag[2..end];
+        let open = if inner.starts_with(['-', '+']) {
+            &inner[..1]
+        } else {
+            ""
+        };
+        let body = &inner[open.len()..];
+        let close = if body.ends_with(['-', '+']) {
+            &body[body.len() - 1..]
+        } else {
+            ""
+        };
+        let word = body[..body.len() - close.len()].trim();
+        match word {
+            "generation" => out.push_str(&format!("{{%{open} with {close}%}}")),
+            "endgeneration" => out.push_str(&format!("{{%{open} endwith {close}%}}")),
+            _ => out.push_str(&tag[..end + 2]),
+        }
+        rest = &tag[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A compiled chat template.
 pub struct ChatTemplate {
     env: Environment<'static>,
@@ -217,7 +277,7 @@ impl ChatTemplate {
             strftime_utc(&format, seconds)
         });
         env.add_filter("tojson", tojson);
-        env.add_template_owned(TEMPLATE_NAME, source.to_string())
+        env.add_template_owned(TEMPLATE_NAME, without_generation_tags(source))
             .map_err(|e| map_error(e, true))?;
         Ok(Self {
             env,
@@ -225,6 +285,20 @@ impl ChatTemplate {
             eos_token: eos_token.to_string(),
             uses_tools: source.contains("tools"),
         })
+    }
+
+    /// Renders a one-line user turn, as the load does to tell a template that compiles but cannot render any
+    /// conversation (an unknown filter, a `raise_exception` reached on every path) from a usable one.
+    pub fn check(&self) -> Result<(), TemplateError> {
+        let messages = [serde_json::json!({"role": "user", "content": "Hello"})];
+        self.render_lenient(&RenderOptions {
+            messages: &messages,
+            tools: None,
+            add_generation_prompt: true,
+            enable_thinking: None,
+            reasoning_effort: None,
+        })
+        .map(|_| ())
     }
 
     /// Whether the template source refers to `tools` and can therefore render tool definitions.

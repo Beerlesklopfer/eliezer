@@ -359,3 +359,50 @@ The service therefore has `extra.requires_voice` (set for Chatterbox in the exam
 before it reads anything. The message of any error answer of the program is written to the log at WARN (`error.message`, control
 characters removed, cut to 300 characters, never the request text). It is not put into the API answer: the error types of the service are
 unit values without a detail field, and a program message could leak internals.
+
+## llama.cpp in `llama-cpp-sys-2` 0.1.160: Qwen4 and expert offload (read 2026-12-08)
+
+- `src/llama-arch.cpp` lists `qwen4exp` (`LLM_ARCH_QWEN4EXP`, model in `src/models/qwen4exp.cpp`). Its n-gram table
+  `per_layer_token_embd` is an input-layer tensor created with `TENSOR_READ_LAZY` and prefetched from the file, so it is
+  not placed on the GPU.
+- `--n-cpu-moe N` (`common/arg.cpp`) adds one buffer override per layer `0..N-1` with the pattern
+  `blk\.I` + `LLM_FFN_EXPS_REGEX` (`\.ffn_(up|down|gate|gate_up)_(ch|)exps`, `common/common.h`) to the CPU buffer type. The
+  crate offers `LlamaModelParams::add_cpu_buft_override(Pin<&mut Self>, &CStr)`; it stores the pointer, so the pattern
+  must outlive the params. Its own `add_cpu_moe_override` lacks `gate_up`, so Eliezer builds the patterns itself.
+- Qwen3-Coder may omit the opening `<tool_call>`; `common/parsers/qwen3-coder.cpp` accepts `<function=NAME>` for a known
+  tool name as the start of a call.
+- `llama_cpp_2::send_logs_to_tracing` installs a C log callback. The crate maps `GGML_LOG_LEVEL_NONE` to
+  `unreachable!()`, which would abort the process inside the callback; a continuation line (`CONT`) before any other
+  line of a module would read that level. No `NONE` or leading `CONT` call site was found in the vendored sources (the
+  progress dots follow an INFO line), so the risk is accepted and noted here. Check again with every update of
+  llama-cpp-sys-2, and before turning on further backends (`mtmd` for vision, Vulkan), whose log lines were not all
+  read. The crate also splits a message ending in a newline at `len - 1`, which an empty message would underflow;
+  none was found.
+- With embeddings on, llama.cpp marks every input token as an output and warns once per batch if the caller did not
+  ("embeddings required but some input tokens were not marked as outputs"); Eliezer marks them itself.
+
+## llama.cpp v1.1.1 through llama-cpp-rs pull request 1207 (read and built 2026-12-09)
+
+- The pull request was merged on 2026-12-09 as commit `8057364` of utilityai/llama-cpp-rs `main`, which the dependency
+  points at until 0.1.162 is on crates.io. Its tree is identical to commit `b48b08f` of the pull request's branch, which
+  was read and built here (same tree hash `f9c6c7f`).
+- llama-cpp-2 / llama-cpp-sys-2 0.1.162 at that commit carry llama.cpp v1.1.1
+  (`1579b025`, 4 December). `src/llama-vocab.cpp` maps the pre-tokenizer `qwen4` to `LLAMA_VOCAB_PRE_TYPE_QWEN35` with
+  `ignore_merges`. Eliezer's code compiles unchanged against the wrapper.
+- The build script forwards every `GGML_*` and `CMAKE_*` environment variable to cmake. A Cargo dev build makes it
+  `RelWithDebInfo`, `--release` makes it `Release`.
+- ROCm 7.2.0 (AMD clang 22.0.0git, roc-7.2.0 26014) fails on `fattn-mma-f16-instance-f16-f16-ncols1_32-ncols2_1.cu`
+  and `…ncols1_64-ncols2_1.cu` for gfx1100: `Illegal instruction detected: Operand has incorrect register class`
+  (`V_CMP_NE_U32_e32 0, $src_private_base`), in Release as well. One instance reproduces alone with the flags of
+  `ggml-hip`. llama.cpp #32930 (30b90018, "Use the MMA FA kernel for maskless attention on RDNA") removed the
+  `ncols2 == 1` guard under `AMD_WMMA_AVAILABLE`; reverting it makes both compile. `GGML_CUDA_FA=OFF` builds; llama.cpp
+  then logs "Flash Attention not supported, set to disabled". Reported as llama.cpp issue #34167 (2026-12-09).
+- Open: without flash attention llama.cpp computes the attention scores as a full matrix per micro-batch, about
+  context × `n_ubatch` × query heads × 4 bytes of compute buffer (estimated about 2 GB at 32k context with 32 heads,
+  not measured). The calculated estimate keeps its flat 0.5 GB of buffers, and `arch` does not carry the number of
+  query heads; until the buffer is measured on the card, models with a long context should get a measured `vram_gb`.
+- llama.cpp logs through the tracing target `llama-cpp-2` once `send_logs_to_tracing` is called; the service keeps WARN
+  and above for that target.
+- Qwen4's chat template (`models/templates/Qwen4-35B-A3B.jinja` in llama.cpp; the template in the unsloth GGUF failed at the
+  same line) uses `{% generation %}` … `{% endgeneration %}` (transformers' assistant mask); llama.cpp's own Jinja parser
+  knows it, minijinja 2.24 does not. Reasoning efforts in the template: `xhigh`, `high` (default), `low`, `off`.

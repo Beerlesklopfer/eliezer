@@ -11,6 +11,8 @@ const GEMMA_4: &str = include_str!("../fixtures/chat_templates/gemma-4-26B-A4B-i
 const MISTRAL: &str =
     include_str!("../fixtures/chat_templates/Mistral-7B-Instruct-v0.3-Q4_K_M.jinja");
 const OLMOCR: &str = include_str!("../fixtures/chat_templates/olmOCR-2-7B-1025-Q4_K_M.jinja");
+/// From llama.cpp `models/templates/Qwen4-35B-A3B.jinja` (read 2026-12-09); it uses `{% generation %}`.
+const QWEN_4: &str = include_str!("../fixtures/chat_templates/Qwen4-35B-A3B.jinja");
 
 fn compile(source: &str) -> ChatTemplate {
     ChatTemplate::new(source, "<bos>", "<eos>").expect("template compiles")
@@ -82,6 +84,24 @@ fn broken_source_is_a_compile_error() {
         .err()
         .expect("must fail");
     assert!(matches!(error, TemplateError::Compile(_)), "{error}");
+}
+
+#[test]
+fn every_fixture_passes_the_load_check() {
+    for source in [
+        QWEN_CODER, QWEN_38, GPT_OSS, GEMMA_4, MISTRAL, OLMOCR, QWEN_4,
+    ] {
+        compile(source).check().expect("a usable template");
+    }
+}
+
+#[test]
+fn a_template_that_compiles_but_never_renders_fails_the_load_check() {
+    // An unknown filter is found only when the template renders.
+    let template = compile("{{ messages | no_such_filter }}");
+    assert!(template.check().is_err());
+    let template = compile("{{ raise_exception('never') }}");
+    assert!(template.check().is_err());
 }
 
 #[test]
@@ -444,4 +464,78 @@ fn histories_that_strict_templates_refuse_are_reshaped() {
         render(vec![u("a"), a("b"), u("c")]),
         "<bos>[INST] a [/INST]b<eos>[INST] c [/INST]"
     );
+}
+
+#[test]
+fn qwen4_template_with_generation_blocks_renders() {
+    let template = compile(QWEN_4);
+    let messages = vec![
+        json!({"role": "user", "content": "Hello there"}),
+        json!({"role": "assistant", "content": "Hi."}),
+        json!({"role": "user", "content": "And now?"}),
+    ];
+    let text = template.render(&options(&messages)).expect("renders");
+    assert!(
+        text.contains(
+            "<|im_start|>assistant\n<think></think>Hi.<|im_end|>\n<|im_start|>user\nAnd now?"
+        ),
+        "{text}"
+    );
+    assert!(text.ends_with("<|im_start|>assistant\n<think>"), "{text}");
+}
+
+#[test]
+fn generation_tags_keep_their_whitespace_control() {
+    let template = compile(
+        "{{ 'x' }}  {%- generation %}y{% endgeneration -%}  z|{% generation %}a{% endgeneration %}|{%+ generation +%}b{%+ endgeneration +%}",
+    );
+    let text = template.render(&options(&[])).expect("renders");
+    assert_eq!(text, "xyz|a|b");
+}
+
+#[test]
+fn a_generation_block_has_its_own_scope() {
+    // As in transformers: a `set` inside the block does not leak out.
+    let template = compile(
+        "{% set v = 'outer' %}{% generation %}{% set v = 'inner' %}{{ v }}{% endgeneration %}|{{ v }}",
+    );
+    assert_eq!(
+        template.render(&options(&[])).expect("renders"),
+        "inner|outer"
+    );
+}
+
+#[test]
+fn templates_without_generation_tags_render_as_before() {
+    // String literals and comments that look like tags are left alone.
+    let source = "{# {% not a tag #}{{ '{%' ~ ' generation %}' }}{% if true %}ok{% endif %}";
+    assert_eq!(
+        compile(source).render(&options(&[])).expect("renders"),
+        "{% generation %}ok"
+    );
+}
+
+#[test]
+fn an_empty_tag_is_a_compile_error_not_a_panic() {
+    for source in ["{%-%}", "{%+%}", "{%%}", "{%}", "{% generation"] {
+        assert!(
+            matches!(
+                ChatTemplate::new(source, "<bos>", "<eos>"),
+                Err(TemplateError::Compile(_))
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_tag_like_text_in_a_comment_or_expression_hides_nothing() {
+    for source in [
+        "{# {% #}{% generation %}x{% endgeneration %}",
+        "{{ '{%}' }}{% generation %}x{% endgeneration %}",
+        "{# {%} #}{% generation %}x{% endgeneration %}",
+    ] {
+        let text = compile(source).render(&options(&[])).expect("renders");
+        assert!(text.ends_with('x'), "{source}: {text}");
+    }
 }

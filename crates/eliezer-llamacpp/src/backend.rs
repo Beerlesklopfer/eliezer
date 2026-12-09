@@ -22,6 +22,8 @@ pub struct ModelFile {
     pub embedding: bool,
     /// The vision projector (`mmproj` file) of a model that reads images.
     pub projector: Option<PathBuf>,
+    /// Keep the expert weights of the first N layers in system memory (mixture of experts).
+    pub cpu_moe_layers: Option<u32>,
 }
 
 pub struct LlamaCppBackend {
@@ -90,6 +92,8 @@ impl Backend for LlamaCppBackend {
                 parallel: spec.parallel,
                 embedding: file.embedding,
                 projector: file.projector,
+                cpu_moe_layers: file.cpu_moe_layers,
+                progress: Arc::new(engine::Progress::new()),
                 // A load placed on the CPU keeps every layer in system memory.
                 gpu_layers: if spec.device == DevicePolicy::Cpu {
                     0
@@ -137,6 +141,9 @@ impl Backend for LlamaCppBackend {
         })
     }
 
+    fn since_progress(&self, running: &Running) -> Option<std::time::Duration> {
+        self.worker(running).ok().map(|w| w.progress.since())
+    }
     fn health<'a>(&'a self, running: &'a Running) -> BackendFuture<'a, bool> {
         Box::pin(async move {
             Ok(self

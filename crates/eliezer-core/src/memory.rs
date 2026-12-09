@@ -236,10 +236,94 @@ pub fn max_context_within(
     Some(low)
 }
 
+/// The files of a split GGUF model (`name-00001-of-00003.gguf` …) given its first file, in order; a file that is not
+/// the first part of a split stands alone.
+pub fn split_parts(first: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let alone = || vec![first.to_path_buf()];
+    let Some(name) = first.file_name().and_then(|n| n.to_str()) else {
+        return alone();
+    };
+    let Some(stem) = name.strip_suffix(".gguf") else {
+        return alone();
+    };
+    // `<base>-00001-of-NNNNN`: five digits each, as llama.cpp's gguf-split writes them.
+    let Some((base, tail)) = stem.rsplit_once("-of-") else {
+        return alone();
+    };
+    let Some(base) = base.strip_suffix("-00001") else {
+        return alone();
+    };
+    let Ok(count) = tail.parse::<u32>() else {
+        return alone();
+    };
+    if tail.len() != 5
+        || !tail.bytes().all(|b| b.is_ascii_digit())
+        || !(2..=99_999).contains(&count)
+    {
+        return alone();
+    }
+    (1..=count)
+        .map(|i| first.with_file_name(format!("{base}-{i:05}-of-{tail}.gguf")))
+        .collect()
+}
+
+/// The system memory a llama.cpp model needs beside its GPU share (see `Model::host_bytes` in the supervisor).
+/// `ram_gb` gives it outright. Otherwise it is estimated for a model whose GPU share is configured (`vram_gb`) and that
+/// keeps weights in RAM (`cpu_moe_layers`) or has further files (a split model whose later parts are read from RAM,
+/// such as Qwen4's n-gram table): all its files minus the weights on the GPU. `vram_gb` covers the KV cache and the
+/// compute buffers as well; with `arch` known, these (at the default context) are taken off `vram_gb` to leave the
+/// weights. 0 for other models. `files` is the size of all its files.
+pub fn host_bytes(model: &ModelConfig, parts: usize, files: u64) -> u64 {
+    if let Some(gb) = model.ram_gb {
+        return gb_bytes(gb).unwrap_or(0);
+    }
+    let Some(gb) = model.vram_gb else {
+        return 0;
+    };
+    if model.cpu_moe_layers.is_none() && parts < 2 {
+        return 0;
+    }
+    let Ok(share) = gb_bytes(gb) else {
+        return 0;
+    };
+    let beside_weights = model
+        .arch
+        .as_ref()
+        .and_then(|arch| cache_bytes(arch, model.default_context, model.parallel).ok())
+        .map_or(0, |cache| cache.saturating_add(500_000_000));
+    files.saturating_sub(share.saturating_sub(beside_weights))
+}
+
 /// Foreign usage and own leases are not subtracted twice.
 pub fn available(budget: u64, reserve: u64, total: u64, used: u64, leases: u64, own: u64) -> u64 {
     budget
         .min(total)
         .saturating_sub(reserve)
         .saturating_sub(leases.max(used.saturating_sub(own)))
+}
+
+/// Room the rest of the machine keeps beside a model's share of system memory, when the share is checked at load.
+pub const RAM_HEADROOM: u64 = 2_000_000_000;
+
+/// `MemAvailable` of a `/proc/meminfo` text, in bytes. Memory in a tmpfs (`/tmp` on many systems) is not part of it.
+pub fn parse_mem_available(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let kib = line
+            .strip_prefix("MemAvailable:")?
+            .trim()
+            .strip_suffix("kB")?
+            .trim();
+        kib.parse::<u64>().ok()?.checked_mul(1024)
+    })
+}
+
+/// The system memory the kernel considers available now, if it can be read (Linux).
+pub fn available_memory() -> Option<u64> {
+    parse_mem_available(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+/// Whether a model that needs `needed` bytes of system memory is short of it: then the kernel drops its pages and
+/// reads them from disk again and again, and generation crawls.
+pub fn short_of_ram(needed: u64, available: u64) -> bool {
+    needed > 0 && needed.saturating_add(RAM_HEADROOM) > available
 }

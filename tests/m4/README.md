@@ -15,7 +15,8 @@ Build the binary with a GPU API and keep it in a directory no package build touc
 `cargo deb` and `cargo build` share `target/release`:
 
 ```bash
-CARGO_TARGET_DIR=target/gpu CMAKE_POSITION_INDEPENDENT_CODE=ON CMAKE_HIP_FLAGS=-fPIC \
+# GGML_CUDA_FA=OFF: ROCm 7.2 cannot compile two flash attention kernels for gfx1100 (docs/Runtimes.md)
+CARGO_TARGET_DIR=target/gpu CMAKE_POSITION_INDEPENDENT_CODE=ON CMAKE_HIP_FLAGS=-fPIC GGML_CUDA_FA=OFF \
   cargo build --release -p eliezer --features rocm
 python3 -I tests/m4/live-check.py /var/lib/eliezer/models/<file>.gguf --binary target/gpu/release/eliezer --tools
 ```

@@ -38,6 +38,8 @@ use tokio::sync::{mpsc, oneshot};
 pub(crate) const STREAM_CAPACITY: usize = 256;
 /// A sequence only advances while its client has at least this much room.
 const MIN_ROOM: usize = 8;
+/// A sequence that sent nothing for this long reports progress after each batch (see `Chunk::Progress`).
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// Tokens decoded per `decode` call (prompt chunks and generation steps share this budget).
 const N_BATCH: u32 = 2048;
 /// An image is encoded to at most this many tokens; the image must fit one micro-batch because the
@@ -57,6 +59,34 @@ pub(crate) struct Setup {
     pub gpu_layers: u32,
     /// The vision projector (`mmproj` file) of a model that reads images.
     pub projector: Option<PathBuf>,
+    /// Keep the expert weights of the first N layers in system memory (llama.cpp `--n-cpu-moe`).
+    pub cpu_moe_layers: Option<u32>,
+    /// When the engine last decoded a batch, for requests waiting for a slot.
+    pub progress: std::sync::Arc<Progress>,
+}
+
+/// When an engine last made progress: a decoded batch, for any of its requests.
+pub(crate) struct Progress {
+    epoch: std::time::Instant,
+    last_ms: std::sync::atomic::AtomicU64,
+}
+impl Progress {
+    pub fn new() -> Self {
+        Self {
+            epoch: std::time::Instant::now(),
+            last_ms: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+    fn mark(&self) {
+        let now = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_ms.store(now, Ordering::Relaxed);
+    }
+    /// Time since the last decoded batch (or since the model was loaded).
+    pub fn since(&self) -> Duration {
+        self.epoch
+            .elapsed()
+            .saturating_sub(Duration::from_millis(self.last_ms.load(Ordering::Relaxed)))
+    }
 }
 
 pub(crate) struct Job {
@@ -77,6 +107,7 @@ pub(crate) enum Cmd {
 }
 
 pub(crate) struct Worker {
+    pub progress: std::sync::Arc<Progress>,
     pub cmd: std_mpsc::Sender<Cmd>,
     pub join: std::thread::JoinHandle<()>,
     pub alive: std::sync::Arc<AtomicBool>,
@@ -91,11 +122,11 @@ fn llama_backend() -> Result<&'static LlamaBackend, BackendError> {
     }
     let _guard = INIT.lock().unwrap_or_else(|p| p.into_inner());
     if BACKEND.get().is_none() {
-        let mut backend = LlamaBackend::init().map_err(|error| {
+        let backend = LlamaBackend::init().map_err(|error| {
             tracing::error!(%error, "llama.cpp backend cannot be initialised");
             BackendError::Unavailable
         })?;
-        backend.void_logs();
+        llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
         if !backend.supports_gpu_offload() {
             tracing::warn!("This llama.cpp build has no GPU offload; models run on the CPU");
         }
@@ -110,6 +141,7 @@ pub(crate) async fn spawn(setup: Setup) -> Result<Worker, BackendError> {
     let (ready_tx, ready_rx) = oneshot::channel();
     let alive = std::sync::Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
+    let progress = setup.progress.clone();
     let join = std::thread::Builder::new()
         .name(format!("llama-{}", setup.key))
         .spawn(move || {
@@ -123,7 +155,12 @@ pub(crate) async fn spawn(setup: Setup) -> Result<Worker, BackendError> {
         })
         .map_err(|_| BackendError::Unavailable)?;
     match ready_rx.await {
-        Ok(Ok(())) => Ok(Worker { cmd, join, alive }),
+        Ok(Ok(())) => Ok(Worker {
+            progress,
+            cmd,
+            join,
+            alive,
+        }),
         Ok(Err(error)) => {
             let _ = tokio::task::spawn_blocking(move || join.join()).await;
             Err(error)
@@ -145,13 +182,35 @@ fn worker(
         }
     };
     let started = std::time::Instant::now();
-    let params = LlamaModelParams::default().with_n_gpu_layers(setup.gpu_layers);
+    // The params keep pointers to the patterns, so the patterns live as long as the params.
+    let moe_patterns = match setup.cpu_moe_layers {
+        Some(layers) if setup.gpu_layers > 0 => crate::moe::cpu_moe_patterns(layers),
+        _ => Vec::new(),
+    };
+    let mut params =
+        std::pin::pin!(LlamaModelParams::default().with_n_gpu_layers(setup.gpu_layers));
+    for pattern in &moe_patterns {
+        params.as_mut().add_cpu_buft_override(pattern);
+    }
     let model = match LlamaModel::load_from_file(backend, &setup.path, &params) {
         Ok(model) => model,
         Err(error) => {
             tracing::error!(model = %setup.key, %error, "The model cannot be loaded");
             let _ = ready.send(Err(BackendError::Unavailable));
             return;
+        }
+    };
+    // A chat model whose template cannot be used fails its load instead of reporting ready and ending; it is
+    // checked before the context and the projector take memory.
+    let prompting = if setup.embedding {
+        None
+    } else {
+        match prompting(&model, &setup.key) {
+            Some(prompting) => Some(prompting),
+            None => {
+                let _ = ready.send(Err(BackendError::Unavailable));
+                return;
+            }
         }
     };
     let slots = if setup.embedding { 1 } else { setup.parallel };
@@ -179,11 +238,18 @@ fn worker(
         millis = started.elapsed().as_millis() as u64,
         "Model loaded"
     );
+    setup.progress.mark();
     let _ = ready.send(Ok(()));
-    if setup.embedding {
-        embed_loop(&model, &mut context, commands);
-    } else {
-        chat_loop(&model, &mut context, vision.as_mut(), setup, commands);
+    match prompting {
+        None => embed_loop(&model, &mut context, commands),
+        Some(prompting) => chat_loop(
+            &model,
+            &mut context,
+            vision.as_mut(),
+            &prompting,
+            setup,
+            commands,
+        ),
     }
     // The projector and the context must go before the model; all release their GPU memory here.
     drop(vision);
@@ -307,7 +373,7 @@ fn embed(
         total += tokens.len() as u64;
         let mut batch = LlamaBatch::new(tokens.len(), 1);
         batch
-            .add_sequence(&tokens, 0, false)
+            .add_sequence(&tokens, 0, true)
             .map_err(|_| BackendError::InvalidRequest)?;
         context.clear_kv_cache();
         context
@@ -369,6 +435,8 @@ struct Sequence {
     stop_matched: bool,
     /// The client went away or the stream failed: no final chunk is sent.
     abandoned: bool,
+    /// When the client last heard from this sequence.
+    signalled: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -392,7 +460,7 @@ fn token_text(model: &LlamaModel, token: LlamaToken) -> String {
         .to_owned()
 }
 
-fn prompting(model: &LlamaModel) -> Option<Prompting> {
+fn prompting(model: &LlamaModel, key: &str) -> Option<Prompting> {
     let source = model
         .chat_template(None)
         .ok()
@@ -404,7 +472,8 @@ fn prompting(model: &LlamaModel) -> Option<Prompting> {
         &token_text(model, vocab.bos()),
         &token_text(model, vocab.eos()),
     )
-    .map_err(|error| tracing::error!(%error, "The chat template of the model cannot be used"))
+    .and_then(|template| template.check().map(|()| template))
+    .map_err(|error| tracing::error!(model = %key, %error, "The chat template of the model cannot be used"))
     .ok()?;
     Some(Prompting {
         template,
@@ -416,12 +485,10 @@ fn chat_loop(
     model: &LlamaModel,
     context: &mut LlamaContext<'_>,
     mut vision: Option<&mut MtmdContext>,
+    prompting: &Prompting,
     setup: &Setup,
     commands: &std_mpsc::Receiver<Cmd>,
 ) {
-    let Some(prompting) = prompting(model) else {
-        return;
-    };
     let parallel = setup.parallel.max(1) as usize;
     let limit = (setup.context as usize / parallel).max(1);
     let mut slots: Vec<Slot> = (0..parallel).map(|_| Slot::default()).collect();
@@ -459,11 +526,15 @@ fn chat_loop(
             let Some(job) = pending.pop_front() else {
                 break;
             };
+            // A client that gave up waiting (the stall timeout ended its request) needs no prompt read for it.
+            if job.tx.is_closed() {
+                continue;
+            }
             admit(
                 model,
                 context,
                 vision.as_deref_mut(),
-                &prompting,
+                prompting,
                 limit,
                 &mut slots,
                 job,
@@ -545,6 +616,16 @@ fn chat_loop(
                 };
                 let token = seq.sampler.sample(context, at);
                 accept(model, seq, token);
+            }
+            setup.progress.mark();
+            // Every unfinished sequence hears that the engine is alive (one that sat out this batch too, waiting for
+            // its client or for budget): it covers a sequence reading its prompt or writing a tool call, which sends
+            // nothing else. Never waits: a full channel means the client is behind anyway.
+            for seq in slots.iter_mut().filter_map(|s| s.seq.as_mut()) {
+                if seq.finish.is_none() && seq.signalled.elapsed() >= PROGRESS_EVERY {
+                    seq.signalled = std::time::Instant::now();
+                    let _ = seq.tx.try_send(Ok(Chunk::Progress));
+                }
             }
         } else if blocked {
             // Every runnable sequence waits for its client to read; do not spin.
@@ -758,7 +839,8 @@ fn admit(
     let sequence = Sequence {
         tx: job.tx,
         sampler,
-        parser: OutputParser::new(prompting.format, prefilled),
+        parser: OutputParser::new(prompting.format, prefilled)
+            .with_bare_function_calls(crate::output::offered_tool_names(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),
@@ -775,6 +857,7 @@ fn admit(
         finish: None,
         stop_matched: false,
         abandoned: false,
+        signalled: std::time::Instant::now(),
     };
     slots[index].seq = Some(sequence);
     let _ = job.admitted.send(Ok(()));
@@ -852,7 +935,8 @@ fn admit_with_images(
     let mut sequence = Sequence {
         tx: job.tx,
         sampler,
-        parser: OutputParser::new(prompting.format, prefilled),
+        parser: OutputParser::new(prompting.format, prefilled)
+            .with_bare_function_calls(crate::output::offered_tool_names(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),
@@ -869,6 +953,7 @@ fn admit_with_images(
         finish: None,
         stop_matched: false,
         abandoned: false,
+        signalled: std::time::Instant::now(),
     };
     // The last logits of the decoded prompt give the first token.
     let token = sequence.sampler.sample(context, -1);
@@ -908,6 +993,7 @@ fn accept(model: &LlamaModel, seq: &mut Sequence, token: LlamaToken) {
 
 /// Sends a chunk; a full channel is rare (the room check runs first) and then simply waits.
 fn send(seq: &mut Sequence, chunk: Chunk) {
+    seq.signalled = std::time::Instant::now();
     match seq.tx.try_send(Ok(chunk)) {
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(item)) => {

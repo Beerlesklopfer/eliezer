@@ -34,12 +34,19 @@ pub enum Error {
     /// The model file is missing or unreadable.
     ModelFile,
     Stopped,
+    /// The model sent nothing for this many seconds; the request was ended.
+    Stalled(u64),
 }
 #[derive(Clone)]
 pub struct Model {
     pub instance: Instance,
     pub default_spec: LoadSpec,
     pub max_context: u32,
+    /// System memory the model needs beside its GPU share when it is placed on the GPU (expert weights kept in RAM,
+    /// a table read from a further file of a split model); on the CPU it needs `bytes + host_bytes`. 0 for most models.
+    pub host_bytes: u64,
+    /// The size of the model's files, which a model on the CPU maps from the page cache; 0 when unknown.
+    pub file_bytes: u64,
 }
 #[derive(Clone)]
 pub struct Settings {
@@ -60,6 +67,9 @@ pub struct StatusInfo {
     pub places: Vec<(String, Place)>,
     /// Bytes the instances on the CPU hold.
     pub ram_used: u64,
+    /// Per model: the system memory it needs beside its GPU share (`Model::host_bytes`) and the share it holds now
+    /// beside the GPU (0 unless it is loaded, loading or unloading on the GPU).
+    pub hosts: Vec<(String, u64, u64)>,
     /// Waiting requests as (model, enqueued_ms), in queue order.
     pub queue: Vec<(String, u64)>,
 }
@@ -113,6 +123,9 @@ struct Entry {
     /// Unloaded from the CPU to move to the GPU: the next load takes the GPU only if that evicts no other
     /// language model, else it goes back to the CPU.
     moving: bool,
+    /// The system memory beside the GPU charged for the current or last load (the configured share may have
+    /// changed since).
+    host_held: u64,
 }
 struct Actor {
     entries: BTreeMap<String, Entry>,
@@ -145,6 +158,7 @@ impl Supervisor {
                             failed_ms: 0,
                             retired: false,
                             moving: false,
+                            host_held: 0,
                         },
                     )
                 })
@@ -361,6 +375,8 @@ impl Actor {
                     if idle {
                         instance.bytes = model.instance.bytes;
                     }
+                    // Charged from the next load on; the running load keeps what it was charged (`host_held`).
+                    entry.model.host_bytes = model.host_bytes;
                     entry.model.default_spec = model.default_spec;
                     entry.model.max_context = model.max_context;
                 }
@@ -374,6 +390,7 @@ impl Actor {
                             failed_ms: 0,
                             retired: false,
                             moving: false,
+                            host_held: 0,
                         },
                     );
                 }
@@ -402,18 +419,73 @@ impl Actor {
         });
     }
     fn start(&mut self, mut spec: LoadSpec, place: Place) {
+        // System memory the other models need from what the kernel reports as available: the file pages they map
+        // (counted as available, since the kernel could drop them, but they need them). Their KV caches and buffers
+        // are anonymous memory, already taken off `MemAvailable`. A GPU model's share beside the GPU is file pages; for
+        // a model on the CPU these are its files, or its whole size when they are not known.
+        let others = self.ram_beside_gpu(&spec.model).saturating_add(
+            self.entries
+                .values()
+                .filter(|e| {
+                    e.place == Place::Cpu
+                        && e.model.instance.key != spec.model
+                        && matches!(
+                            e.model.instance.state,
+                            State::Loaded | State::Loading | State::Unloading
+                        )
+                })
+                .fold(0_u64, |sum, e| {
+                    let mapped = match e.model.file_bytes {
+                        0 => e.model.instance.bytes,
+                        files => files.min(e.model.instance.bytes),
+                    };
+                    sum.saturating_add(mapped)
+                }),
+        );
         let Some(entry) = self.entries.get_mut(&spec.model) else {
             return;
         };
         entry.place = place;
         entry.moving = false;
+        entry.host_held = entry.model.host_bytes;
         // The backend is told where, never "auto".
         spec.device = place.device();
         entry.model.instance.state = State::Loading;
-        entry.model.instance.bytes = spec.bytes;
+        // On the CPU the instance holds the whole model, its GPU share included.
+        entry.model.instance.bytes = match place {
+            Place::Cpu => spec.bytes.saturating_add(entry.model.host_bytes),
+            Place::Gpu => spec.bytes,
+        };
+        // The system memory this load needs: all of it on the CPU, the share beside the GPU otherwise.
+        let needed = match place {
+            Place::Cpu => entry.model.instance.bytes,
+            Place::Gpu => entry.model.host_bytes,
+        };
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
+            let available = if needed > 0 {
+                tokio::task::spawn_blocking(eliezer_core::memory::available_memory)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if let Some(available) = available.map(|a| a.saturating_sub(others))
+                && eliezer_core::memory::short_of_ram(needed, available)
+            {
+                tracing::warn!(
+                    event = "ram_short",
+                    model = %spec.model,
+                    needed_gb = needed as f64 / 1e9,
+                    available_gb = available as f64 / 1e9,
+                    other_models_gb = others as f64 / 1e9,
+                    "The model needs more system memory than is available; it will read its weights from disk again \
+                     and again and answer very slowly. Free memory (a full tmpfs such as /tmp counts) or move fewer \
+                     layers to the CPU"
+                );
+            }
             let result = backend.start(&spec).await;
             let _ = tx.send(Command::Started(spec.model.clone(), result)).await;
         });
@@ -445,6 +517,8 @@ impl Actor {
                 && now.saturating_sub(entry.failed_ms) >= self.settings.retry_ms
             {
                 entry.model.instance.state = State::Unloaded;
+                // After a failed start or a crash on the CPU it shows its plain size again, as after an unload.
+                entry.model.instance.bytes = entry.model.default_spec.bytes;
             }
         }
         for key in idle_candidates(&self.snapshot(), now, self.settings.idle_ms) {
@@ -470,7 +544,145 @@ impl Actor {
     /// Plans a load inside one pool of memory: only the instances living there compete for its
     /// budget, and the exclusivity of diffusion models applies to the GPU only. Returns the plan and,
     /// for a rejection, the memory that would be free beside pinned or busy models.
-    fn plan_in(&self, place: Place, request: &Instance) -> (Plan, u64) {
+    /// Plans a load in `place`. On the CPU the model needs its whole size (`bytes + host`); on the GPU its share
+    /// beside the GPU (`host`) must fit into the RAM budget as well, when there is one.
+    /// With a refusal, the shortage says which pool refused: on the GPU, the GPU itself or the RAM for the share.
+    fn plan_in(&self, place: Place, request: &Instance, host: u64) -> (Plan, Shortage) {
+        if place == Place::Cpu {
+            let mut whole = request.clone();
+            whole.bytes = whole.bytes.saturating_add(host);
+            // As for a share beside the GPU: idle GPU models holding RAM may be evicted for it, busy ones waited for.
+            let (plan, free) = self.plan_beside(request, whole.bytes, &[]);
+            return (
+                plan,
+                Shortage {
+                    needed: whole.bytes,
+                    free,
+                    place: Place::Cpu,
+                },
+            );
+        }
+        let (plan, free) = self.plan_pool(Place::Gpu, request);
+        let on_gpu = Shortage {
+            needed: request.bytes,
+            free,
+            place: Place::Gpu,
+        };
+        if host == 0 || self.settings.ram_budget == 0 || matches!(plan, Plan::Reject) {
+            return (plan, on_gpu);
+        }
+        let victims = match &plan {
+            Plan::LoadAfterUnload(keys) => keys.clone(),
+            _ => Vec::new(),
+        };
+        let (beside, ram_free) = self.plan_beside(request, host, &victims);
+        if matches!(beside, Plan::Reject) {
+            return (
+                Plan::Reject,
+                Shortage {
+                    needed: host,
+                    free: ram_free,
+                    place: Place::Cpu,
+                },
+            );
+        }
+        (combine(plan, beside), on_gpu)
+    }
+    /// RAM held beside the GPU by models loaded there; it counts against the RAM budget.
+    fn ram_beside_gpu(&self, except: &str) -> u64 {
+        self.entries
+            .values()
+            .filter(|e| {
+                e.place == Place::Gpu
+                    && e.model.instance.key != except
+                    && matches!(
+                        e.model.instance.state,
+                        State::Loaded | State::Loading | State::Unloading
+                    )
+            })
+            .fold(0_u64, |sum, e| sum.saturating_add(e.host_held))
+    }
+    /// The RAM beside the GPU that unloading these GPU models frees.
+    fn host_freed(&self, keys: &[String]) -> u64 {
+        keys.iter()
+            .filter_map(|k| self.entries.get(k))
+            .filter(|e| e.place == Place::Gpu)
+            .fold(0_u64, |sum, e| sum.saturating_add(e.host_held))
+    }
+    /// Plans the RAM share of a GPU load (or, with `host` the whole size and no victims, a load on the CPU) beside
+    /// the models in RAM. Unloading `victims` (the GPU plan's) frees their shares; if that is not enough, idle GPU models holding a share are evicted for it too; if busy, loading or
+    /// unloading GPU models hold what is missing, the request waits for them.
+    fn plan_beside(&self, request: &Instance, host: u64, victims: &[String]) -> (Plan, u64) {
+        let mut share = request.clone();
+        share.bytes = host;
+        share.image = false;
+        let beside = self.ram_beside_gpu(&request.key);
+        let with_freed = |keys: &[String]| beside.saturating_sub(self.host_freed(keys));
+        let (plan, free) = self.plan_pool_with(Place::Cpu, &share, with_freed(victims));
+        if !matches!(plan, Plan::Reject) {
+            return (plan, free);
+        }
+        let may_go = |e: &&Entry| {
+            e.place == Place::Gpu
+                && e.model.instance.key != request.key
+                && !e.model.instance.pinned
+                && e.host_held > 0
+                && !victims.contains(&e.model.instance.key)
+                && (e.model.instance.image || e.model.instance.priority <= request.priority)
+        };
+        let mut idle: Vec<&Entry> = self
+            .entries
+            .values()
+            .filter(may_go)
+            .filter(|e| e.model.instance.state == State::Loaded && e.model.instance.in_flight == 0)
+            .collect();
+        idle.sort_by_key(|e| {
+            (
+                e.model.instance.priority,
+                e.model.instance.last_used_ms,
+                e.model.instance.key.clone(),
+            )
+        });
+        let mut gone: Vec<String> = victims.to_vec();
+        let mut extra = Vec::new();
+        for e in idle {
+            gone.push(e.model.instance.key.clone());
+            extra.push(e.model.instance.key.clone());
+            let (plan, free) = self.plan_pool_with(Place::Cpu, &share, with_freed(&gone));
+            if !matches!(plan, Plan::Reject) {
+                return (combine(Plan::LoadAfterUnload(extra), plan), free);
+            }
+        }
+        let held: Vec<String> = self
+            .entries
+            .values()
+            .filter(may_go)
+            .filter(|e| {
+                matches!(
+                    e.model.instance.state,
+                    State::Loaded | State::Loading | State::Unloading
+                )
+            })
+            .map(|e| e.model.instance.key.clone())
+            .chain(victims.iter().cloned())
+            .collect();
+        if !matches!(
+            self.plan_pool_with(Place::Cpu, &share, with_freed(&held)).0,
+            Plan::Reject
+        ) {
+            return (Plan::Wait, free);
+        }
+        (Plan::Reject, free)
+    }
+    fn plan_pool(&self, place: Place, request: &Instance) -> (Plan, u64) {
+        let beside = match place {
+            Place::Cpu => self.ram_beside_gpu(&request.key),
+            Place::Gpu => 0,
+        };
+        self.plan_pool_with(place, request, beside)
+    }
+    /// `beside`: RAM held beside the GPU by GPU models, which the CPU pool cannot evict itself.
+    fn plan_pool_with(&self, place: Place, request: &Instance, beside: u64) -> (Plan, u64) {
         let pool: Vec<Instance> = self
             .entries
             .values()
@@ -486,14 +698,14 @@ impl Actor {
         let leases = pool
             .iter()
             .filter(held)
-            .fold(0_u64, |sum, i| sum.saturating_add(i.bytes));
+            .fold(beside, |sum, i| sum.saturating_add(i.bytes));
         let plan = plan_load(&pool, request, budget.saturating_sub(leases));
         // Free is what remains beside pinned or busy models.
         let fixed = pool
             .iter()
             .filter(held)
             .filter(|i| i.pinned || i.in_flight > 0 || i.state != State::Loaded)
-            .fold(0_u64, |sum, i| sum.saturating_add(i.bytes));
+            .fold(beside, |sum, i| sum.saturating_add(i.bytes));
         (plan, budget.saturating_sub(fixed))
     }
     /// Whether an idle language model left to `auto` that runs on the CPU should move to the GPU: no model has
@@ -532,7 +744,7 @@ impl Actor {
         let mut request = instance.clone();
         request.bytes = spec.bytes;
         request.state = State::Unloaded;
-        self.evicts_no_language_model(&self.plan_in(Place::Gpu, &request).0)
+        self.evicts_no_language_model(&self.plan_in(Place::Gpu, &request, entry.model.host_bytes).0)
     }
     /// Whether a plan loads right away or after evicting only image, speech or music models.
     fn evicts_no_language_model(&self, plan: &Plan) -> bool {
@@ -637,7 +849,8 @@ impl Actor {
                 let priority = image_priority(&self.snapshot(), image_waiting, self.clock.now_ms());
                 let mut place =
                     choose_place(pending.spec.device, request.image, cpu_enabled, priority);
-                let mut outcome = self.plan_in(place, &request);
+                let host = entry.model.host_bytes;
+                let mut outcome = self.plan_in(place, &request, host);
                 // A language model left to `auto` that cannot fit on the GPU, even after evicting
                 // what may be evicted, uses the CPU instead.
                 if matches!(outcome.0, Plan::Reject)
@@ -646,7 +859,7 @@ impl Actor {
                     && cpu_enabled
                     && !request.image
                 {
-                    let on_cpu = self.plan_in(Place::Cpu, &request);
+                    let on_cpu = self.plan_in(Place::Cpu, &request, host);
                     if !matches!(on_cpu.0, Plan::Reject) {
                         place = Place::Cpu;
                         outcome = on_cpu;
@@ -660,7 +873,7 @@ impl Actor {
                     && place == Place::Gpu
                     && !self.move_may_follow(&key, &outcome.0)
                 {
-                    let on_cpu = self.plan_in(Place::Cpu, &request);
+                    let on_cpu = self.plan_in(Place::Cpu, &request, host);
                     if !matches!(on_cpu.0, Plan::Reject) {
                         place = Place::Cpu;
                         outcome = on_cpu;
@@ -676,7 +889,8 @@ impl Actor {
                     Plan::Wait => {}
                     Plan::Reject => {
                         keep = false;
-                        shortage = (request.bytes, outcome.1, place);
+                        let refused = outcome.1;
+                        shortage = (refused.needed, refused.free, refused.place);
                     }
                 }
             }
@@ -800,6 +1014,8 @@ impl Actor {
                 }
                 Command::Stopped(key, result) => {
                     if let Some(entry) = self.entries.get_mut(&key) {
+                        // A model charged with its whole size on the CPU shows its plain size again.
+                        entry.model.instance.bytes = entry.model.default_spec.bytes;
                         entry.model.instance.state = if result.is_ok() {
                             State::Unloaded
                         } else {
@@ -842,6 +1058,22 @@ impl Actor {
                             .iter()
                             .map(|(key, e)| (key.clone(), e.place))
                             .collect(),
+                        hosts: self
+                            .entries
+                            .iter()
+                            .map(|(key, e)| {
+                                let held = if e.place == Place::Gpu
+                                    && matches!(
+                                        e.model.instance.state,
+                                        State::Loaded | State::Loading | State::Unloading
+                                    ) {
+                                    e.host_held
+                                } else {
+                                    0
+                                };
+                                (key.clone(), e.model.host_bytes, held)
+                            })
+                            .collect(),
                         ram_used: self
                             .entries
                             .values()
@@ -852,7 +1084,9 @@ impl Actor {
                                         State::Loaded | State::Loading | State::Unloading
                                     )
                             })
-                            .fold(0_u64, |sum, e| sum.saturating_add(e.model.instance.bytes)),
+                            .fold(self.ram_beside_gpu(""), |sum, e| {
+                                sum.saturating_add(e.model.instance.bytes)
+                            }),
                         queue: self
                             .queue
                             .iter()
@@ -882,6 +1116,34 @@ impl Actor {
                 }
             }
             self.drain();
+        }
+    }
+}
+
+/// What a refused load needed and found free, and in which pool.
+#[derive(Debug, Clone, Copy)]
+struct Shortage {
+    needed: u64,
+    free: u64,
+    place: Place,
+}
+
+/// Both plans must allow the load: a refusal or a wait of either wins, the evictions add up.
+fn combine(first: Plan, second: Plan) -> Plan {
+    match (first, second) {
+        (Plan::Reject, _) | (_, Plan::Reject) => Plan::Reject,
+        (Plan::Wait, _) | (_, Plan::Wait) => Plan::Wait,
+        (Plan::Load, Plan::Load) => Plan::Load,
+        (Plan::LoadAfterUnload(keys), Plan::Load) | (Plan::Load, Plan::LoadAfterUnload(keys)) => {
+            Plan::LoadAfterUnload(keys)
+        }
+        (Plan::LoadAfterUnload(mut keys), Plan::LoadAfterUnload(more)) => {
+            for key in more {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            Plan::LoadAfterUnload(keys)
         }
     }
 }

@@ -239,6 +239,101 @@ fn qwen_tool_call_without_text_and_saw_tool_call() {
     assert!(!feed(Format::QwenXml, false, &["no call"]).1);
 }
 
+/// Feeds `input` whole and character by character to a Qwen parser that accepts bare calls to `tools`.
+fn bare(input: &str, tools: &[&str]) -> Vec<Vec<Chunk>> {
+    [vec![input], chars(input)]
+        .into_iter()
+        .map(|pieces| {
+            let mut parser = OutputParser::new(Format::QwenXml, false)
+                .with_bare_function_calls(tools.iter().map(|t| t.to_string()).collect());
+            let mut chunks = Vec::new();
+            for piece in &pieces {
+                chunks.extend(parser.push(piece));
+            }
+            chunks.extend(parser.finish());
+            merge(chunks)
+        })
+        .collect()
+}
+
+#[test]
+fn qwen_coder_call_without_the_opening_tool_call_marker() {
+    // Shaped like a recording of Qwen3-Coder behind opencode: the call starts at `<function=` and still ends with
+    // `</tool_call>`.
+    let input = "Reading the file.\n\n<function=read>\n<parameter=path>\nnote.txt\n</parameter>\n</function>\n</tool_call>";
+    let expected = vec![
+        text("Reading the file."),
+        tool(0, "read", "{\"path\":\"note.txt\"}"),
+    ];
+    for chunks in bare(input, &["read", "write"]) {
+        assert_eq!(chunks, expected);
+    }
+    // Without tools in the request the same output stays text.
+    let (chunks, saw) = feed(Format::QwenXml, false, &[input]);
+    assert!(!saw);
+    assert!(matches!(&chunks[..], [Chunk::Text(t)] if t.contains("<function=read>")));
+}
+
+#[test]
+fn a_bare_function_marker_in_prose_stays_text() {
+    // Inside a line, for an unknown tool, or without a closing marker: the answer is kept whole.
+    for input in [
+        "Qwen writes <function=read> to call a tool, and more text follows.",
+        "Example:\n<function=unknown>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>\nThe end.",
+        "The syntax is\n<function=read  but this never closes",
+    ] {
+        for chunks in bare(input, &["read"]) {
+            assert_eq!(chunks, vec![text(input)], "{input}");
+        }
+    }
+}
+
+#[test]
+fn a_bare_call_may_end_at_its_function_close() {
+    let input = "<function=read>\n<parameter=path>\nnote.txt\n</parameter>\n</function>";
+    for chunks in bare(input, &["read"]) {
+        assert_eq!(chunks, vec![tool(0, "read", "{\"path\":\"note.txt\"}")]);
+    }
+    // A bare call whose body cannot be read is returned as text.
+    let input = "<function=read>no parameters here and no end";
+    for chunks in bare(input, &["read"]) {
+        assert_eq!(chunks, vec![text(input)]);
+    }
+}
+
+#[test]
+fn offered_tool_names_follow_tools_and_tool_choice() {
+    use eliezer_llamacpp::output::offered_tool_names;
+    use serde_json::json;
+    let tools = json!([{"type": "function", "function": {"name": "read"}}, {"name": "write"}]);
+    assert_eq!(
+        offered_tool_names(&json!({"tools": tools})),
+        ["read", "write"]
+    );
+    assert_eq!(
+        offered_tool_names(
+            &json!({"tools": tools, "tool_choice": {"type": "function", "function": {"name": "read"}}})
+        ),
+        ["read", "write"]
+    );
+    assert!(offered_tool_names(&json!({"tools": tools, "tool_choice": "none"})).is_empty());
+    assert!(offered_tool_names(&json!({"tools": []})).is_empty());
+    assert!(offered_tool_names(&json!({})).is_empty());
+}
+
+#[test]
+fn expert_patterns_name_the_first_layers_like_n_cpu_moe() {
+    let patterns = eliezer_llamacpp::moe::cpu_moe_patterns(2);
+    let text: Vec<_> = patterns.iter().map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(
+        text,
+        [
+            r"blk\.0\.ffn_(up|down|gate|gate_up)_(ch|)exps",
+            r"blk\.1\.ffn_(up|down|gate|gate_up)_(ch|)exps",
+        ]
+    );
+}
+
 #[test]
 fn qwen_unterminated_blocks_at_finish() {
     // Unterminated tool call: dropped, text before it kept, no tool call seen.
@@ -360,4 +455,81 @@ fn multibyte_text_is_never_split() {
         input,
         &[text("Grüße ✓ 日本語"), tool(0, "f", "{\"s\":\"ÄÖ ✓\"}")],
     );
+}
+
+#[test]
+fn only_the_unused_tensor_lines_of_llama_cpp_are_noise() {
+    use eliezer_llamacpp::logs::is_noise;
+    assert!(is_noise(
+        "model has unused tensor blk.40.nextn.eh_proj.weight (size = 5767168 bytes) -- ignoring"
+    ));
+    assert!(!is_noise("Flash Attention not supported, set to disabled"));
+    assert!(!is_noise("failed to load model"));
+}
+
+#[test]
+fn two_bare_calls_in_a_row_are_two_calls() {
+    let input = "<function=read>\n<parameter=path>\na.txt\n</parameter>\n</function>\n<function=read>\n<parameter=path>\nb.txt\n</parameter>\n</function>";
+    let expected = vec![
+        tool(0, "read", "{\"path\":\"a.txt\"}"),
+        tool(1, "read", "{\"path\":\"b.txt\"}"),
+    ];
+    for chunks in bare(input, &["read"]) {
+        assert_eq!(chunks, expected);
+    }
+}
+
+#[test]
+fn a_bare_call_ends_at_its_function_close_and_does_not_swallow_a_later_call() {
+    let input = "<function=read>\n<parameter=path>\na.txt\n</parameter>\n</function>\nThen text.\n<tool_call>\n<function=write>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>";
+    let expected = vec![
+        tool(0, "read", "{\"path\":\"a.txt\"}"),
+        text("Then text."),
+        tool(1, "write", "{\"x\":1}"),
+    ];
+    for chunks in bare(input, &["read", "write"]) {
+        assert_eq!(chunks, expected);
+    }
+}
+
+#[test]
+fn a_bare_call_that_is_text_keeps_its_newlines() {
+    for chunks in bare("Example:\n<function=read>no end", &["read"]) {
+        assert_eq!(chunks, vec![text("Example:\n<function=read>no end")]);
+    }
+}
+
+#[test]
+fn a_bare_call_right_after_thinking_is_a_call() {
+    let input = "abc<think>t</think>\n\n<function=read>\n<parameter=path>\na.txt\n</parameter>\n</function>";
+    for chunks in bare(input, &["read"]) {
+        assert!(
+            chunks.contains(&tool(0, "read", "{\"path\":\"a.txt\"}")),
+            "{chunks:?}"
+        );
+    }
+}
+
+#[test]
+fn a_function_close_inside_a_parameter_value_does_not_end_a_bare_call() {
+    // A file being written that itself holds Qwen tool syntax.
+    let input = "<function=write>\n<parameter=content>\nlet s = \"<function=x>\n</function>\";\n</parameter>\n</function>\nDone.";
+    let expected = vec![
+        tool(
+            0,
+            "write",
+            "{\"content\":\"let s = \\\"<function=x>\\n</function>\\\";\"}",
+        ),
+        text("Done."),
+    ];
+    for chunks in bare(input, &["write"]) {
+        assert_eq!(chunks, expected);
+    }
+    // A parameter the model never closes still ends at the function close once the output is over.
+    for chunks in bare(
+        "<function=read>\n<parameter=path>\na.txt\n</function>",
+        &["read"],
+    ) {
+        assert_eq!(chunks, vec![tool(0, "read", "{\"path\":\"a.txt\"}")]);
+    }
 }
