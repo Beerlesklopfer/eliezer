@@ -1,6 +1,8 @@
 # Embedded llama.cpp with ROCm
 
 Manual GPU experiment with `llama-cpp-2 = 0.1.160`, feature `rocm`.
+It records the first measurements; Eliezer itself has moved on to llama.cpp v1.1.1 (llama-cpp-2 0.1.162 from
+utilityai/llama-cpp-rs pull request 1207, see docs/Runtimes.md), and this probe was not updated.
 The probe program is independent of the later Eliezer workspace and is not started
 by ordinary tests. It requires an existing local GGUF model.
 It performs neither downloads nor HTTP requests.

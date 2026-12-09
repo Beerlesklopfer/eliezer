@@ -165,6 +165,19 @@ fn worker(
             return;
         }
     };
+    // A chat model whose template cannot be used fails its load instead of reporting ready and ending; it is
+    // checked before the context and the projector take memory.
+    let prompting = if setup.embedding {
+        None
+    } else {
+        match prompting(&model, &setup.key) {
+            Some(prompting) => Some(prompting),
+            None => {
+                let _ = ready.send(Err(BackendError::Unavailable));
+                return;
+            }
+        }
+    };
     let slots = if setup.embedding { 1 } else { setup.parallel };
     let Some((mut context, ubatch)) = create_context(&model, backend, setup, slots) else {
         tracing::error!(model = %setup.key, "The context cannot be created");
@@ -191,10 +204,16 @@ fn worker(
         "Model loaded"
     );
     let _ = ready.send(Ok(()));
-    if setup.embedding {
-        embed_loop(&model, &mut context, commands);
-    } else {
-        chat_loop(&model, &mut context, vision.as_mut(), setup, commands);
+    match prompting {
+        None => embed_loop(&model, &mut context, commands),
+        Some(prompting) => chat_loop(
+            &model,
+            &mut context,
+            vision.as_mut(),
+            &prompting,
+            setup,
+            commands,
+        ),
     }
     // The projector and the context must go before the model; all release their GPU memory here.
     drop(vision);
@@ -403,7 +422,7 @@ fn token_text(model: &LlamaModel, token: LlamaToken) -> String {
         .to_owned()
 }
 
-fn prompting(model: &LlamaModel) -> Option<Prompting> {
+fn prompting(model: &LlamaModel, key: &str) -> Option<Prompting> {
     let source = model
         .chat_template(None)
         .ok()
@@ -415,7 +434,8 @@ fn prompting(model: &LlamaModel) -> Option<Prompting> {
         &token_text(model, vocab.bos()),
         &token_text(model, vocab.eos()),
     )
-    .map_err(|error| tracing::error!(%error, "The chat template of the model cannot be used"))
+    .and_then(|template| template.check().map(|()| template))
+    .map_err(|error| tracing::error!(model = %key, %error, "The chat template of the model cannot be used"))
     .ok()?;
     Some(Prompting {
         template,
@@ -427,12 +447,10 @@ fn chat_loop(
     model: &LlamaModel,
     context: &mut LlamaContext<'_>,
     mut vision: Option<&mut MtmdContext>,
+    prompting: &Prompting,
     setup: &Setup,
     commands: &std_mpsc::Receiver<Cmd>,
 ) {
-    let Some(prompting) = prompting(model) else {
-        return;
-    };
     let parallel = setup.parallel.max(1) as usize;
     let limit = (setup.context as usize / parallel).max(1);
     let mut slots: Vec<Slot> = (0..parallel).map(|_| Slot::default()).collect();
@@ -474,7 +492,7 @@ fn chat_loop(
                 model,
                 context,
                 vision.as_deref_mut(),
-                &prompting,
+                prompting,
                 limit,
                 &mut slots,
                 job,
