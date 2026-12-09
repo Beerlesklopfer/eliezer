@@ -185,6 +185,37 @@ pub fn strict_alternation(messages: &[Json]) -> Vec<Json> {
         .collect()
 }
 
+/// Hugging Face transformers knows `{% generation %}` … `{% endgeneration %}`, which only marks the assistant's
+/// tokens for training masks and renders its body unchanged (Qwen4 uses it); minijinja does not know the
+/// statement. It becomes `{% if true %}` … `{% endif %}`, which renders the same and keeps the whitespace
+/// control (`{%-`, `-%}`) of the original tags.
+fn without_generation_tags(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("{%") {
+        out.push_str(&rest[..start]);
+        let tag = &rest[start..];
+        let Some(end) = tag.find("%}") else {
+            out.push_str(tag);
+            return out;
+        };
+        let inner = &tag[2..end];
+        let open = inner.strip_prefix(['-', '+']).map_or("", |_| &inner[..1]);
+        let close = inner
+            .strip_suffix(['-', '+'])
+            .map_or("", |_| &inner[inner.len() - 1..]);
+        let word = inner[open.len()..inner.len() - close.len()].trim();
+        match word {
+            "generation" => out.push_str(&format!("{{%{open} if true {close}%}}")),
+            "endgeneration" => out.push_str(&format!("{{%{open} endif {close}%}}")),
+            _ => out.push_str(&tag[..end + 2]),
+        }
+        rest = &tag[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A compiled chat template.
 pub struct ChatTemplate {
     env: Environment<'static>,
@@ -217,7 +248,7 @@ impl ChatTemplate {
             strftime_utc(&format, seconds)
         });
         env.add_filter("tojson", tojson);
-        env.add_template_owned(TEMPLATE_NAME, source.to_string())
+        env.add_template_owned(TEMPLATE_NAME, without_generation_tags(source))
             .map_err(|e| map_error(e, true))?;
         Ok(Self {
             env,

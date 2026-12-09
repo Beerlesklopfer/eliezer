@@ -11,6 +11,8 @@ const GEMMA_4: &str = include_str!("../fixtures/chat_templates/gemma-4-26B-A4B-i
 const MISTRAL: &str =
     include_str!("../fixtures/chat_templates/Mistral-7B-Instruct-v0.3-Q4_K_M.jinja");
 const OLMOCR: &str = include_str!("../fixtures/chat_templates/olmOCR-2-7B-1025-Q4_K_M.jinja");
+/// From llama.cpp `models/templates/Qwen4-35B-A3B.jinja` (read 2026-12-09); it uses `{% generation %}`.
+const QWEN_4: &str = include_str!("../fixtures/chat_templates/Qwen4-35B-A3B.jinja");
 
 fn compile(source: &str) -> ChatTemplate {
     ChatTemplate::new(source, "<bos>", "<eos>").expect("template compiles")
@@ -444,4 +446,31 @@ fn histories_that_strict_templates_refuse_are_reshaped() {
         render(vec![u("a"), a("b"), u("c")]),
         "<bos>[INST] a [/INST]b<eos>[INST] c [/INST]"
     );
+}
+
+#[test]
+fn qwen4_template_with_generation_blocks_renders() {
+    let template = compile(QWEN_4);
+    let messages = vec![
+        json!({"role": "user", "content": "Hello there"}),
+        json!({"role": "assistant", "content": "Hi."}),
+        json!({"role": "user", "content": "And now?"}),
+    ];
+    let text = template.render(&options(&messages)).expect("renders");
+    assert!(
+        text.contains(
+            "<|im_start|>assistant\n<think></think>Hi.<|im_end|>\n<|im_start|>user\nAnd now?"
+        ),
+        "{text}"
+    );
+    assert!(text.ends_with("<|im_start|>assistant\n<think>"), "{text}");
+}
+
+#[test]
+fn generation_tags_keep_their_whitespace_control() {
+    let template = compile(
+        "{{ 'x' }}  {%- generation %}y{% endgeneration -%}  z|{% generation %}a{% endgeneration %}",
+    );
+    let text = template.render(&options(&[])).expect("renders");
+    assert_eq!(text, "xyz|a");
 }
