@@ -1,6 +1,12 @@
 eliezer (0.6.0) UNRELEASED; urgency=low
 
   * Set the package version to 0.6.0, as requested.
+  * Build against llama.cpp v1.1.1 (llama-cpp-2 from utilityai/llama-cpp-rs pull request 1207 until it is released): the first
+    llama.cpp that loads Qwen4 (pre-tokenizer `qwen4`). The build scripts set `GGML_CUDA_FA=OFF`, because ROCm 7.2 cannot compile
+    two flash attention kernels of this version for gfx1100 (llama.cpp #32930); no flash attention until that is fixed.
+  * Log llama.cpp's warnings and errors: a model it refused showed only "null result from llama cpp".
+  * Render the `{% generation %}` blocks of a chat template (Qwen4) and fail the load of a model whose template cannot be
+    used, instead of showing it as loaded while every request fails.
   * Add `cpu_moe_layers = N` for llamacpp language models: the expert weights of the first N layers of a
     mixture-of-experts model stay in system memory and the rest goes to the GPU (llama.cpp `--n-cpu-moe`), so a
     model somewhat larger than the card still runs on it. Needs `vram_gb` (the GPU share); refused with

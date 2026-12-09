@@ -371,3 +371,22 @@ unit values without a detail field, and a program message could leak internals.
   must outlive the params. Its own `add_cpu_moe_override` lacks `gate_up`, so Eliezer builds the patterns itself.
 - Qwen3-Coder may omit the opening `<tool_call>`; `common/parsers/qwen3-coder.cpp` accepts `<function=NAME>` for a known
   tool name as the start of a call.
+
+## llama.cpp v1.1.1 through llama-cpp-rs pull request 1207 (read and built 2026-12-09)
+
+- llama-cpp-2 / llama-cpp-sys-2 0.1.162 at commit `b48b08f` of the pull request's branch carry llama.cpp v1.1.1
+  (`1579b025`, 4 December). `src/llama-vocab.cpp` maps the pre-tokenizer `qwen4` to `LLAMA_VOCAB_PRE_TYPE_QWEN35` with
+  `ignore_merges`. Eliezer's code compiles unchanged against the wrapper.
+- The build script forwards every `GGML_*` and `CMAKE_*` environment variable to cmake. A Cargo dev build makes it
+  `RelWithDebInfo`, `--release` makes it `Release`.
+- ROCm 7.2.0 (AMD clang 22.0.0git, roc-7.2.0 26014) fails on `fattn-mma-f16-instance-f16-f16-ncols1_32-ncols2_1.cu`
+  and `…ncols1_64-ncols2_1.cu` for gfx1100: `Illegal instruction detected: Operand has incorrect register class`
+  (`V_CMP_NE_U32_e32 0, $src_private_base`), in Release as well. One instance reproduces alone with the flags of
+  `ggml-hip`. llama.cpp #32930 (30b90018, "Use the MMA FA kernel for maskless attention on RDNA") removed the
+  `ncols2 == 1` guard under `AMD_WMMA_AVAILABLE`; reverting it makes both compile. `GGML_CUDA_FA=OFF` builds; llama.cpp
+  then logs "Flash Attention not supported, set to disabled".
+- llama.cpp logs through the tracing target `llama-cpp-2` once `send_logs_to_tracing` is called; the service keeps WARN
+  and above for that target.
+- Qwen4's chat template (`models/templates/Qwen4-35B-A3B.jinja` in llama.cpp; the template in the unsloth GGUF failed at the
+  same line) uses `{% generation %}` … `{% endgeneration %}` (transformers' assistant mask); llama.cpp's own Jinja parser
+  knows it, minijinja 2.24 does not. Reasoning efforts in the template: `xhigh`, `high` (default), `low`, `off`.

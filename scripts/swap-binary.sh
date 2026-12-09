@@ -19,6 +19,9 @@ command -v patchelf >/dev/null || { echo "patchelf is missing (apt install patch
 
 # Flags of the ROCm build (tests/runtime/llamacpp/README.md); the architecture comes from the installed card.
 export CMAKE_POSITION_INDEPENDENT_CODE=ON CMAKE_HIP_FLAGS=-fPIC
+# ROCm 7.2 cannot compile two flash attention kernels of llama.cpp v1.1.1 for gfx1100 (llama.cpp #32930,
+# docs/Runtimes.md); without flash attention until that is fixed. GGML_CUDA_FA=ON overrides it.
+export GGML_CUDA_FA="${GGML_CUDA_FA:-OFF}"
 if [ -z "${AMDGPU_TARGETS:-}" ] && command -v rocminfo >/dev/null; then
     AMDGPU_TARGETS=$(rocminfo 2>/dev/null | grep -o -m1 'gfx[0-9a-f]*' || true)
     [ -n "$AMDGPU_TARGETS" ] && export AMDGPU_TARGETS
