@@ -499,7 +499,7 @@ fn templates_without_generation_tags_render_as_before() {
 
 #[test]
 fn an_empty_tag_is_a_compile_error_not_a_panic() {
-    for source in ["{%-%}", "{%+%}", "{%%}", "{% generation"] {
+    for source in ["{%-%}", "{%+%}", "{%%}", "{%}", "{% generation"] {
         assert!(
             matches!(
                 ChatTemplate::new(source, "<bos>", "<eos>"),
@@ -507,5 +507,17 @@ fn an_empty_tag_is_a_compile_error_not_a_panic() {
             ),
             "{source}"
         );
+    }
+}
+
+#[test]
+fn a_tag_like_text_in_a_comment_or_expression_hides_nothing() {
+    for source in [
+        "{# {% #}{% generation %}x{% endgeneration %}",
+        "{{ '{%}' }}{% generation %}x{% endgeneration %}",
+        "{# {%} #}{% generation %}x{% endgeneration %}",
+    ] {
+        let text = compile(source).render(&options(&[])).expect("renders");
+        assert!(text.ends_with('x'), "{source}: {text}");
     }
 }

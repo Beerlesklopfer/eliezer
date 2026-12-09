@@ -894,13 +894,11 @@ fn ctrl_c_removes_the_part_file_prints_the_summary_and_exits_non_zero() {
     }
     std::thread::sleep(Duration::from_millis(300));
     let pid = child.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-INT", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    let mut kill = {
+        let _spawning = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+        Command::new("kill").args(["-INT", &pid]).spawn().unwrap()
+    };
+    assert!(kill.wait().unwrap().success());
     let mut stderr = String::new();
     child
         .stderr
