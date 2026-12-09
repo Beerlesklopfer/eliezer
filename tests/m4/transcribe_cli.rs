@@ -607,11 +607,9 @@ fn an_unreachable_service_is_exit_code_3() {
     let dir = scratch("down");
     let input = dir.join("in");
     touch(&input.join("a.mp3"));
-    let port = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let host = format!("http://127.0.0.1:{port}");
+    // Port 1 (privileged, nothing listens there) refuses the connection. A port taken from a listener and released
+    // again could be handed to the fake service of a test running beside this one.
+    let host = "http://127.0.0.1:1".to_string();
     let out_dir = dir.join("out");
     for extra in [vec![], vec!["--model", "whisper"]] {
         let mut args = vec![
