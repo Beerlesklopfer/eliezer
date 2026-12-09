@@ -89,9 +89,14 @@ fn a_process_list_is_checked_and_usage_errors_exit_2() {
 
 #[test]
 fn the_live_process_list_shows_a_token_in_an_argument() {
-    // `$0` of the inner shell is the token: it is part of the command line, as `ps` shows it
+    // `$0` of the inner shell is the token: it is part of the command line, as `ps` shows it. A second command keeps
+    // the shell alive: dash runs a single command with exec, and the token would vanish from the list.
     let mut child = Command::new("sh")
-        .args(["-c", "sleep 5", "hf_LIVEARGUMENTTOKEN0123456789abcdef"])
+        .args([
+            "-c",
+            "sleep 5; true",
+            "hf_LIVEARGUMENTTOKEN0123456789abcdef",
+        ])
         .spawn()
         .unwrap();
     let (code, text) = run(&[], None);
