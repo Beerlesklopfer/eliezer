@@ -22,6 +22,8 @@ pub struct ModelFile {
     pub embedding: bool,
     /// The vision projector (`mmproj` file) of a model that reads images.
     pub projector: Option<PathBuf>,
+    /// Keep the expert weights of the first N layers in system memory (mixture of experts).
+    pub cpu_moe_layers: Option<u32>,
 }
 
 pub struct LlamaCppBackend {
@@ -90,6 +92,7 @@ impl Backend for LlamaCppBackend {
                 parallel: spec.parallel,
                 embedding: file.embedding,
                 projector: file.projector,
+                cpu_moe_layers: file.cpu_moe_layers,
                 // A load placed on the CPU keeps every layer in system memory.
                 gpu_layers: if spec.device == DevicePolicy::Cpu {
                     0

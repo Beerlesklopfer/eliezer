@@ -76,10 +76,41 @@ enum Skip {
     All,
 }
 
+/// What a bare `<function=` in answer text is.
+enum Bare {
+    Call,
+    Text,
+    /// The tool name is not complete yet.
+    Wait,
+}
+
+/// Longer than any tool name; a `<function=` followed by this much text without `>` is text.
+const MAX_TOOL_NAME: usize = 128;
+
+/// The names of the tools a chat request offers; empty when it offers none or forbids calls (`tool_choice: "none"`).
+pub fn offered_tool_names(body: &Value) -> Vec<String> {
+    if body["tool_choice"] == "none" {
+        return Vec::new();
+    }
+    body["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str().or(t["name"].as_str()))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Marker {
     OpenThink,
     OpenTool,
+    /// A Qwen `<function=` without the `<tool_call>` before it (Qwen3-Coder omits it at times; llama.cpp
+    /// accepts it too). The marker stays in the buffer because it is part of the call body.
+    OpenBareTool,
     /// Silently dropped (Gemma prints it where it expects the tool result).
     Drop,
 }
@@ -92,6 +123,14 @@ pub struct OutputParser {
     buf: String,
     skip: Skip,
     tool_count: usize,
+    /// Names of the tools the request offers; a bare `<function=NAME>` for one of them starts a Qwen tool call.
+    bare_tools: Vec<String>,
+    /// The current tool call started with a bare `<function=`.
+    bare_call: bool,
+    /// Newlines dropped before a bare `<function=` as layout; they come back if the call turns out to be text.
+    bare_lead: String,
+    /// The answer text emitted so far ends a line (or there is none yet).
+    line_start: bool,
 }
 
 impl OutputParser {
@@ -110,7 +149,19 @@ impl OutputParser {
             buf: String::new(),
             skip: Skip::None,
             tool_count: 0,
+            bare_tools: Vec::new(),
+            bare_call: false,
+            bare_lead: String::new(),
+            line_start: true,
         }
+    }
+
+    /// Accepts a Qwen tool call that starts with `<function=NAME>` and lacks the `<tool_call>` before it, for the
+    /// offered tool names (see [`offered_tool_names`]): only at the start of the answer or of a line and only for a
+    /// known name, so that text about the syntax stays text. Without names it is off.
+    pub fn with_bare_function_calls(mut self, tools: Vec<String>) -> Self {
+        self.bare_tools = tools;
+        self
     }
 
     /// Whether at least one complete tool call has been emitted.
@@ -142,6 +193,11 @@ impl OutputParser {
         match self.format {
             Format::Plain | Format::Harmony => &[],
             Format::Think => &[("<think>", Marker::OpenThink)],
+            Format::QwenXml if !self.bare_tools.is_empty() => &[
+                ("<think>", Marker::OpenThink),
+                ("<tool_call>", Marker::OpenTool),
+                ("<function=", Marker::OpenBareTool),
+            ],
             Format::QwenXml => &[
                 ("<think>", Marker::OpenThink),
                 ("<tool_call>", Marker::OpenTool),
@@ -215,18 +271,40 @@ impl OutputParser {
         let trim_before_tool = self.format == Format::QwenXml;
         if let Some((pos, len, marker)) = find_marker(&self.buf, markers.iter().map(|m| (m.0, m.1)))
         {
+            if marker == Marker::OpenBareTool {
+                match self.bare_call_at(pos, len, last) {
+                    Bare::Wait => return false,
+                    Bare::Text => {
+                        let text: String = self.buf.drain(..pos + len).collect();
+                        self.emit_text(out, &text);
+                        return true;
+                    }
+                    Bare::Call => {}
+                }
+            }
             let mut before = &self.buf[..pos];
-            if trim_before_tool && marker == Marker::OpenTool {
+            let opens_tool = matches!(marker, Marker::OpenTool | Marker::OpenBareTool);
+            if trim_before_tool && opens_tool {
                 before = before.trim_end_matches('\n');
             }
-            emit(out, Kind::Text, before);
-            self.buf.drain(..pos + len);
+            self.bare_lead = if marker == Marker::OpenBareTool {
+                self.buf[before.len()..pos].to_string()
+            } else {
+                String::new()
+            };
+            let before = before.to_string();
+            self.emit_text(out, &before);
+            let keep_marker = marker == Marker::OpenBareTool;
+            self.buf.drain(..if keep_marker { pos } else { pos + len });
             match marker {
                 Marker::OpenThink => {
                     self.state = State::Thinking;
                     self.skip = Skip::One;
                 }
-                Marker::OpenTool => self.state = State::Tool,
+                Marker::OpenTool | Marker::OpenBareTool => {
+                    self.state = State::Tool;
+                    self.bare_call = keep_marker;
+                }
                 Marker::Drop => {}
             }
             return true;
@@ -240,9 +318,37 @@ impl OutputParser {
         if trim_before_tool && !last {
             cut = self.buf[..cut].trim_end_matches('\n').len();
         }
-        emit(out, Kind::Text, &self.buf[..cut]);
-        self.buf.drain(..cut);
+        let text: String = self.buf.drain(..cut).collect();
+        self.emit_text(out, &text);
         false
+    }
+
+    fn emit_text(&mut self, out: &mut Vec<Chunk>, text: &str) {
+        if !text.is_empty() {
+            self.line_start = text.ends_with('\n');
+        }
+        emit(out, Kind::Text, text);
+    }
+
+    /// Whether the bare `<function=` at `pos` starts a tool call: at the start of the answer or of a line, and naming
+    /// an offered tool. The name may still be on its way.
+    fn bare_call_at(&self, pos: usize, len: usize, last: bool) -> Bare {
+        let at_line_start = if pos == 0 {
+            self.line_start
+        } else {
+            self.buf[..pos].ends_with('\n')
+        };
+        if !at_line_start {
+            return Bare::Text;
+        }
+        let after = &self.buf[pos + len..];
+        match after.find('>') {
+            Some(end) if self.bare_tools.iter().any(|t| t == after[..end].trim()) => Bare::Call,
+            Some(_) => Bare::Text,
+            // A tool name is short; a long run without `>` is text.
+            None if !last && after.len() < MAX_TOOL_NAME => Bare::Wait,
+            None => Bare::Text,
+        }
     }
 
     fn step_thinking(&mut self, out: &mut Vec<Chunk>, last: bool) -> bool {
@@ -257,6 +363,8 @@ impl OutputParser {
             emit(out, Kind::Thinking, &self.buf[..pos]);
             self.buf.drain(..pos + len);
             self.state = State::Text;
+            // The answer starts on a fresh line after the thinking block.
+            self.line_start = true;
             // The templates print "\n\n" between "</think>" and the answer.
             self.skip = if self.format == Format::Gemma4 {
                 Skip::None
@@ -277,6 +385,9 @@ impl OutputParser {
     }
 
     fn step_tool(&mut self, out: &mut Vec<Chunk>, last: bool) -> bool {
+        if self.bare_call {
+            return self.step_bare_tool(out, last);
+        }
         let close = self.tool_close();
         if let Some(pos) = self.buf.find(close) {
             let body: String = self.buf.drain(..pos + close.len()).collect();
@@ -289,7 +400,8 @@ impl OutputParser {
                 Some((name, arguments)) => self.emit_tool(out, name, arguments),
                 None => tracing::warn!("Tool call with unreadable body dropped"),
             }
-            self.state = State::Text;
+            self.leave_tool();
+            self.line_start = true;
             return true;
         }
         if last {
@@ -297,6 +409,55 @@ impl OutputParser {
             self.buf.clear();
         }
         false
+    }
+
+    /// A call that started with a bare `<function=` ends at its `</function>`, with an optional `</tool_call>` right
+    /// after it. What follows is parsed again as answer text (it may hold the next call). A call that cannot be read,
+    /// or that never ends, was text after all.
+    fn step_bare_tool(&mut self, out: &mut Vec<Chunk>, last: bool) -> bool {
+        const FUNCTION_CLOSE: &str = "</function>";
+        const TOOL_CLOSE: &str = "</tool_call>";
+        // At the end of the output a parameter left open (the model may drop `</parameter>`) no longer hides the close.
+        let found = function_close(&self.buf)
+            .or_else(|| last.then(|| self.buf.find(FUNCTION_CLOSE)).flatten());
+        let Some(pos) = found else {
+            if last {
+                let text = format!("{}{}", std::mem::take(&mut self.bare_lead), self.buf);
+                self.buf.clear();
+                self.leave_tool();
+                self.emit_text(out, &text);
+            }
+            return false;
+        };
+        let mut end = pos + FUNCTION_CLOSE.len();
+        let after = &self.buf[end..];
+        let gap = after.len() - after.trim_start_matches(['\n', ' ']).len();
+        let next = &after[gap..];
+        if next.starts_with(TOOL_CLOSE) {
+            end += gap + TOOL_CLOSE.len();
+        } else if !last && TOOL_CLOSE.starts_with(next) {
+            // A `</tool_call>` may still be on its way.
+            return false;
+        } else {
+            // The newlines after the call are layout.
+            end += gap;
+        }
+        let call: String = self.buf.drain(..end).collect();
+        let lead = std::mem::take(&mut self.bare_lead);
+        self.leave_tool();
+        match parse_qwen_call(&call[..pos + FUNCTION_CLOSE.len()]) {
+            Some((name, arguments)) => {
+                self.emit_tool(out, name, arguments);
+                self.line_start = true;
+            }
+            None => self.emit_text(out, &format!("{lead}{call}")),
+        }
+        true
+    }
+
+    fn leave_tool(&mut self) {
+        self.state = State::Text;
+        self.bare_call = false;
     }
 
     fn emit_tool(&mut self, out: &mut Vec<Chunk>, name: String, arguments: String) {
@@ -588,5 +749,25 @@ impl Cursor<'_> {
             serde_json::from_str::<Value>(literal)
                 .unwrap_or_else(|_| Value::String(literal.to_string())),
         )
+    }
+}
+
+/// Where a bare call's `</function>` is: the first one outside a parameter's value, so that a value which itself
+/// contains Qwen tool syntax (a file being written) does not end the call. None while a parameter is still open.
+fn function_close(buf: &str) -> Option<usize> {
+    const FUNCTION_CLOSE: &str = "</function>";
+    const PARAMETER_OPEN: &str = "<parameter=";
+    const PARAMETER_CLOSE: &str = "</parameter>";
+    let mut from = 0;
+    loop {
+        let rest = &buf[from..];
+        let close = rest.find(FUNCTION_CLOSE);
+        match rest.find(PARAMETER_OPEN) {
+            Some(open) if close.is_none_or(|c| open < c) => {
+                let value = from + open + PARAMETER_OPEN.len();
+                from = value + buf[value..].find(PARAMETER_CLOSE)? + PARAMETER_CLOSE.len();
+            }
+            _ => return close.map(|c| from + c),
+        }
     }
 }

@@ -57,6 +57,8 @@ pub(crate) struct Setup {
     pub gpu_layers: u32,
     /// The vision projector (`mmproj` file) of a model that reads images.
     pub projector: Option<PathBuf>,
+    /// Keep the expert weights of the first N layers in system memory (llama.cpp `--n-cpu-moe`).
+    pub cpu_moe_layers: Option<u32>,
 }
 
 pub(crate) struct Job {
@@ -91,11 +93,11 @@ fn llama_backend() -> Result<&'static LlamaBackend, BackendError> {
     }
     let _guard = INIT.lock().unwrap_or_else(|p| p.into_inner());
     if BACKEND.get().is_none() {
-        let mut backend = LlamaBackend::init().map_err(|error| {
+        let backend = LlamaBackend::init().map_err(|error| {
             tracing::error!(%error, "llama.cpp backend cannot be initialised");
             BackendError::Unavailable
         })?;
-        backend.void_logs();
+        llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
         if !backend.supports_gpu_offload() {
             tracing::warn!("This llama.cpp build has no GPU offload; models run on the CPU");
         }
@@ -145,7 +147,16 @@ fn worker(
         }
     };
     let started = std::time::Instant::now();
-    let params = LlamaModelParams::default().with_n_gpu_layers(setup.gpu_layers);
+    // The params keep pointers to the patterns, so the patterns live as long as the params.
+    let moe_patterns = match setup.cpu_moe_layers {
+        Some(layers) if setup.gpu_layers > 0 => crate::moe::cpu_moe_patterns(layers),
+        _ => Vec::new(),
+    };
+    let mut params =
+        std::pin::pin!(LlamaModelParams::default().with_n_gpu_layers(setup.gpu_layers));
+    for pattern in &moe_patterns {
+        params.as_mut().add_cpu_buft_override(pattern);
+    }
     let model = match LlamaModel::load_from_file(backend, &setup.path, &params) {
         Ok(model) => model,
         Err(error) => {
@@ -307,7 +318,7 @@ fn embed(
         total += tokens.len() as u64;
         let mut batch = LlamaBatch::new(tokens.len(), 1);
         batch
-            .add_sequence(&tokens, 0, false)
+            .add_sequence(&tokens, 0, true)
             .map_err(|_| BackendError::InvalidRequest)?;
         context.clear_kv_cache();
         context
@@ -758,7 +769,8 @@ fn admit(
     let sequence = Sequence {
         tx: job.tx,
         sampler,
-        parser: OutputParser::new(prompting.format, prefilled),
+        parser: OutputParser::new(prompting.format, prefilled)
+            .with_bare_function_calls(crate::output::offered_tool_names(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),
@@ -852,7 +864,8 @@ fn admit_with_images(
     let mut sequence = Sequence {
         tx: job.tx,
         sampler,
-        parser: OutputParser::new(prompting.format, prefilled),
+        parser: OutputParser::new(prompting.format, prefilled)
+            .with_bare_function_calls(crate::output::offered_tool_names(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),

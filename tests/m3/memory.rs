@@ -137,3 +137,80 @@ vram_gb=9.0
         (Basis::Measured, 7_000_000_000, 7_000_000_000)
     );
 }
+
+#[test]
+fn the_parts_of_a_split_model_follow_from_its_first_file() {
+    use std::path::{Path, PathBuf};
+    let first = Path::new("/m/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf");
+    assert_eq!(
+        split_parts(first),
+        vec![
+            first.to_path_buf(),
+            PathBuf::from("/m/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"),
+        ]
+    );
+    // Not the first part, not a split name, or a broken count: the file stands alone.
+    for alone in [
+        "/m/model-00002-of-00002.gguf",
+        "/m/model.gguf",
+        "/m/model-00001-of-2.gguf",
+        "/m/model-00001-of-00001.gguf",
+        "/m/model-00001-of-0000x.gguf",
+        "/m/model-00001-of-00002.bin",
+    ] {
+        assert_eq!(
+            split_parts(Path::new(alone)),
+            vec![PathBuf::from(alone)],
+            "{alone}"
+        );
+    }
+}
+
+#[test]
+fn the_ram_beside_the_gpu_is_all_files_minus_the_gpu_share() {
+    let config = |extra: &str| {
+        Config::parse(&format!(
+            r#"
+[server]
+listen="127.0.0.1:1234"
+[gpu]
+vendor="none"
+[backend.llamacpp]
+enabled=true
+[[model]]
+key="moe"
+backend="llamacpp"
+kind="llm"
+source={{file="/var/lib/eliezer/models/moe-00001-of-00002.gguf"}}
+max_context=32768
+default_context=32768
+{extra}
+"#
+        ))
+        .unwrap()
+    };
+    let gb = 1_000_000_000_u64;
+    // GPU share 21 GB of 35 GB in two files: 14 GB stay in RAM.
+    let offload = config("vram_gb=21.0\ncpu_moe_layers=8");
+    assert_eq!(host_bytes(&offload.model[0], 2, 35 * gb), 14 * gb);
+    // A split model with a GPU share needs the rest of its files in RAM even without expert offload.
+    let split = config("vram_gb=21.0");
+    assert_eq!(host_bytes(&split.model[0], 2, 35 * gb), 14 * gb);
+    // One file without expert offload, or no configured GPU share: nothing beside the GPU.
+    assert_eq!(host_bytes(&split.model[0], 1, 35 * gb), 0);
+    assert_eq!(host_bytes(&config("").model[0], 2, 35 * gb), 0);
+    // Files smaller than the share never go below zero.
+    assert_eq!(host_bytes(&offload.model[0], 2, 20 * gb), 0);
+    // With arch known, the KV cache and the 0.5 GB of buffers in vram_gb are not weights: the weights on the GPU are
+    // that much smaller, and the RAM share that much larger.
+    let with_arch =
+        config("vram_gb=21.0\ncpu_moe_layers=8\narch={layers=10,kv_heads=2,head_dim=256}");
+    let cache = 2 * 10 * 2 * 256 * 2 * 32768_u64;
+    assert_eq!(
+        host_bytes(&with_arch.model[0], 2, 35 * gb),
+        14 * gb + cache + gb / 2
+    );
+    // ram_gb, a measured share, replaces the estimate.
+    let measured = config("vram_gb=21.0\ncpu_moe_layers=8\nram_gb=13.5");
+    assert_eq!(host_bytes(&measured.model[0], 2, 35 * gb), 13_500_000_000);
+}

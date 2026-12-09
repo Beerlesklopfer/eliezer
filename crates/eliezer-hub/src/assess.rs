@@ -129,6 +129,7 @@ const EXPECTED_LLAMACPP: &[&str] = &[
     "smollm3",
     "glm4",
     "exaone",
+    "qwen4exp",
 ];
 const VERIFIED_SDCPP: &[&str] = &["qwen_image21"];
 const EXPECTED_SDCPP: &[&str] = &["qwen_image", "flux", "sd3", "sdxl", "sd1"];

@@ -83,6 +83,7 @@ fn model(key: &str, image: bool, bytes: u64) -> Model {
             device: DevicePolicy::Auto,
         },
         max_context: if image { 32768 } else { 4096 },
+        host_bytes: 0,
     }
 }
 

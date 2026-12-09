@@ -14,6 +14,8 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     sync::oneshot,
 };
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 pub(crate) struct FileSystem;
 impl PathResolver for FileSystem {
@@ -353,9 +355,18 @@ async fn service_main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    if tracing_subscriber::fmt()
-        .with_target(false)
-        .with_ansi(false)
+    // llama.cpp reports through the target `llama-cpp-2`; its warnings and errors (why a model cannot be loaded) are
+    // kept, its many informational lines are not.
+    let filter = tracing_subscriber::filter::Targets::new()
+        .with_default(tracing_subscriber::filter::LevelFilter::INFO)
+        .with_target("llama-cpp-2", tracing_subscriber::filter::LevelFilter::WARN);
+    if tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(false)
+                .with_ansi(false),
+        )
+        .with(filter)
         .try_init()
         .is_err()
     {
