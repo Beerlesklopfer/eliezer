@@ -11,12 +11,11 @@ eliezer (0.6.0) UNRELEASED; urgency=low
     the file pages the other loaded models map (`event="ram_short"`; their KV caches are already off that figure).
   * Accept `reasoning_effort: "off"` as `none`; opencode sends it for Qwen4.
   * Leave llama.cpp's "model has unused tensor" warnings out of the log (30 lines at every load of Qwen4).
-  * Build against llama.cpp v1.1.1 (llama-cpp-2 from utilityai/llama-cpp-rs pull request 1207 until it is released): the first
+  * Build against llama.cpp v1.1.1 (llama-cpp-2 from the merge of utilityai/llama-cpp-rs pull request 1207 on main until it is released): the first
     llama.cpp that loads Qwen4 (pre-tokenizer `qwen4`). The build scripts set `GGML_CUDA_FA=OFF`, because ROCm 7.2 cannot compile
     two flash attention kernels of this version for gfx1100 (caused by llama.cpp #32930, reported as issue #34167); no
     flash attention until that is fixed. Without it llama.cpp needs a compute buffer that grows with the context, which
-    the calculated estimate does not include yet (docs/Runtimes.md); the dependency points at a mirror of the commit in
-    our own fork of llama-cpp-rs.
+    the calculated estimate does not include yet (docs/Runtimes.md).
   * Render the `{% generation %}` blocks of a chat template (Qwen4) and fail the load of a model whose template cannot be
     used, instead of showing it as loaded while every request fails; the template renders one user turn at load, so
     one that compiles but cannot render any conversation fails as well.

@@ -383,9 +383,10 @@ unit values without a detail field, and a program message could leak internals.
 
 ## llama.cpp v1.1.1 through llama-cpp-rs pull request 1207 (read and built 2026-12-09)
 
-- The commit is mirrored on the branch `pin/llama-cpp-1.1.1-b48b08f` of Beerlesklopfer/llama-cpp-rs, which the
-  dependency points at: a rebase of the pull request's branch in the contributor's fork would make it unreachable.
-- llama-cpp-2 / llama-cpp-sys-2 0.1.162 at commit `b48b08f` of the pull request's branch carry llama.cpp v1.1.1
+- The pull request was merged on 2026-12-09 as commit `8057364` of utilityai/llama-cpp-rs `main`, which the dependency
+  points at until 0.1.162 is on crates.io. Its tree is identical to commit `b48b08f` of the pull request's branch, which
+  was read and built here (same tree hash `f9c6c7f`).
+- llama-cpp-2 / llama-cpp-sys-2 0.1.162 at that commit carry llama.cpp v1.1.1
   (`1579b025`, 4 December). `src/llama-vocab.cpp` maps the pre-tokenizer `qwen4` to `LLAMA_VOCAB_PRE_TYPE_QWEN35` with
   `ignore_merges`. Eliezer's code compiles unchanged against the wrapper.
 - The build script forwards every `GGML_*` and `CMAKE_*` environment variable to cmake. A Cargo dev build makes it
