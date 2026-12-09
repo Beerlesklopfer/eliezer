@@ -394,7 +394,9 @@ if a request is currently running, it is awaited (up to `request_timeout_secs`),
   `total_bytes + host_bytes` on the CPU. The CPU pool counts the RAM other GPU models hold beside the GPU (as fixed
   while they are pinned, busy or in transition), and on the GPU the `fits_*` flags also require the share to fit the
   RAM pool's figures. `max_context_length` is the largest context that fits the pool's budget (on the CPU less the
-  share; null when none does). Clients such as MultiGPT use this instead of
+  share; null when none does). `free_after_eviction_bytes` and `fits_after_eviction` count every idle, unpinned
+  model as evictable, whatever its priority; the scheduler evicts only models of the same or a lower priority (image,
+  speech and music models always), so a load can still wait or be refused. Clients such as MultiGPT use this instead of
   estimating from the file size; the calculation uses the `arch` of the model (section 6).
 - `GET /api/v1/hub/search`, `GET /api/v1/hub/models/{org}/{repo}`: search of Hugging Face for model candidates (section 9.1).
 - `GET /healthz` → 200 `ok` (without authentication).

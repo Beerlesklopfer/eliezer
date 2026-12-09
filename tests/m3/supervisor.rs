@@ -489,6 +489,34 @@ async fn a_model_falling_back_to_the_cpu_is_charged_with_its_ram_share() {
     s.shutdown().await;
 }
 #[tokio::test]
+async fn a_crashed_model_charged_on_the_cpu_shows_its_plain_size_again() {
+    let mut one = model("one");
+    one.instance.pinned = true;
+    let clock = Arc::new(TestClock::default());
+    let s = Supervisor::spawn(
+        vec![one, shared("two", 4)],
+        Arc::new(FakeBackend::new(FakeConfig::default())),
+        clock.clone(),
+        settings(10, 20),
+    );
+    s.load(model("one").default_spec).await.unwrap();
+    s.load(model("two").default_spec).await.unwrap();
+    let bytes = |info: &eliezer_backend::supervisor::StatusInfo| {
+        info.instances
+            .iter()
+            .find(|i| i.key == "two")
+            .map(|i| i.bytes)
+    };
+    assert_eq!(bytes(&s.status().await.unwrap()), Some(10));
+    s.report_crash("two".into()).await;
+    wait_state(&s, "two", State::Failed).await;
+    clock.0.store(30, Ordering::Relaxed);
+    s.tick().await.unwrap();
+    assert_eq!(state_of(&s, "two").await, State::Unloaded);
+    assert_eq!(bytes(&s.status().await.unwrap()), Some(6));
+    s.shutdown().await;
+}
+#[tokio::test]
 async fn a_load_on_the_cpu_evicts_an_idle_gpu_model_for_the_ram_it_holds() {
     use eliezer_core::{config::DevicePolicy, scheduler::Place};
     // "one" holds 30 of the 32 in RAM beside the GPU; "two" needs 6 on the CPU.
