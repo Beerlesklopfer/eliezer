@@ -91,6 +91,11 @@ fn models(config: &Config) -> Vec<Model> {
                 image: matches!(m.kind, ModelKind::Image | ModelKind::Music | ModelKind::Tts)
                     || (m.kind == ModelKind::Stt
                         && m.device != eliezer_core::config::DevicePolicy::Cpu),
+                // Only pictures keep the GPU while idle; an idle speech or music model makes room for a language model.
+                yields_when_idle: matches!(
+                    m.kind,
+                    ModelKind::Music | ModelKind::Tts | ModelKind::Stt
+                ),
                 in_flight: 0,
                 last_used_ms: 0,
             },

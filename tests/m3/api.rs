@@ -82,6 +82,7 @@ arch={{layers=2,kv_heads=2,head_dim=64}}
                 priority: 0,
                 pinned: false,
                 image: false,
+                yields_when_idle: false,
                 in_flight: 0,
                 last_used_ms: 0,
             },

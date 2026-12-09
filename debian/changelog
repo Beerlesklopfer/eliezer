@@ -1,6 +1,19 @@
 eliezer (0.6.0) UNRELEASED; urgency=low
 
   * Set the package version to 0.6.0, as requested.
+  * An idle speech recognition, speech synthesis or music model no longer sends language models to the CPU: two
+    minutes after its last use, with no job and no waiting request, a language model left to `auto` evicts it and
+    takes the GPU. Before, a loaded 2 GB whisper model put a 20 GB language model on the CPU. Diffusion models keep
+    their priority while loaded. The two minutes keep a voice conversation (recognition, answer, synthesis) from
+    reloading the language model on every turn.
+  * A model that needs the GPU while a conflicting model is still loading there waits for the load instead of being
+    refused with "insufficient memory".
+  * A language model left to `auto` that runs on the CPU moves to the GPU with its next request once nothing has
+    priority there and it fits without evicting another language model; pinned models stay, no model moves while
+    another one loads or unloads, and the reload waits for the evicted speech model to unload instead of loading on
+    the CPU once more. Loaded models with waiting requests are served first, a request
+    that would evict a model still loading waits for it, and a model whose requests wait no longer holds up the
+    others' requests until the next tick.
   * End a request that its model makes no progress on for `server.stall_timeout_secs` (default 900 s, 0 turns it
     off) with 504 `stalled` (Anthropic: `timeout_error`) or an error event of that type: a Qwen4 that read its weights
     from disk again and again (system memory taken by a full /tmp) held opencode's requests for an hour without a

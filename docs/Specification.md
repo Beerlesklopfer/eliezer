@@ -730,8 +730,27 @@ override it with the field `device`.
   request for one is waiting) and a RAM budget exists: then the language model is placed on the CPU instead of
   evicting the image model or waiting for it. It also falls back to the CPU when it does not fit on the GPU
   even after eviction.
+- Speech recognition, speech synthesis and music models on the GPU take it one job at a time like diffusion models,
+  but they hold priority only while they load, run a job, have a request waiting or were used in the last two
+  minutes (`YIELD_GRACE_MS`; a voice conversation alternates recognition, a language model and synthesis). A loaded
+  speech or music model with nothing to do after that is evicted by a language model left to `auto`, which then
+  takes the GPU instead of the CPU; the speech model is loaded again with its next request.
+- A model whose exclusive GPU conflict is still loading waits for that load (and then evicts or waits as usual)
+  instead of being refused.
 - The planner runs per pool: only the instances of one pool compete for its budget. A model is not moved
-  between pools while loaded; it changes pool on the next load.
+  between pools while loaded; it changes pool on the next load. One exception: an idle language model left to
+  `auto` that runs on the CPU (because another model had priority on the GPU, or because the GPU was full) is
+  unloaded and loaded on the GPU with its next request, once nothing has priority there any more (for a speech
+  model: two minutes after its last use) and it fits there, at most after evicting image, speech or music models. A
+  voice conversation thus keeps its language model on the CPU while it goes on, and gets the GPU back after a pause.
+  A pinned model does not move, nor does any model while another one loads or unloads. The reload waits for an
+  evicted speech model to finish unloading; if the GPU no longer fits without evicting or waiting for a language
+  model when the reload comes (a speech request arrived meanwhile), the model goes back to the CPU. A move whose
+  requests have all timed out or been cancelled is over, and a request for `device: "gpu"` is never sent to the CPU.
+- Loaded models with waiting requests are served first, so that a model that has just finished loading answers its
+  own request before another model's plan may evict it. A request that would evict a model still loading waits for
+  that load instead of being refused. Each queued request is looked at once per pass, so a model whose requests must
+  wait does not hold up the others.
 - Without a RAM budget nothing is placed on the CPU and the behavior is as before.
 - A rejection on the CPU reports `409 insufficient_memory` with a hint to raise `[cpu] ram_budget_gb`.
 - `GET /api/v1/status` reports `device` per model and `cpu.budget_bytes` / `cpu.used_bytes`;

@@ -84,6 +84,7 @@ fn model(key: &str) -> Model {
             priority: 0,
             pinned: false,
             image: true,
+            yields_when_idle: false,
             in_flight: 0,
             last_used_ms: 0,
         },
