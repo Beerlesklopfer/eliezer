@@ -478,11 +478,62 @@ impl Actor {
             .fold(0_u64, |sum, i| sum.saturating_add(i.bytes));
         (plan, budget.saturating_sub(fixed))
     }
+    /// Whether an idle language model left to `auto` that runs on the CPU should move to the GPU: no model has
+    /// priority there any more (a speech model's grace period is over), and it fits there as it is or after evicting
+    /// idle image, speech or music models. It never evicts another language model for the move.
+    fn moves_to_gpu(&self, key: &str, spec: &LoadSpec) -> bool {
+        let Some(entry) = self.entries.get(key) else {
+            return false;
+        };
+        let instance = &entry.model.instance;
+        if entry.place != Place::Cpu
+            || spec.device != DevicePolicy::Auto
+            || instance.image
+            || instance.in_flight > 0
+            || self.unload.contains_key(key)
+        {
+            return false;
+        }
+        let image_waiting = self.queue.iter().any(|(model, _)| {
+            self.entries
+                .get(model)
+                .is_some_and(|e| e.model.instance.image)
+        });
+        if image_priority(&self.snapshot(), image_waiting, self.clock.now_ms()) {
+            return false;
+        }
+        let mut request = instance.clone();
+        request.bytes = spec.bytes;
+        request.state = State::Unloaded;
+        match self.plan_in(Place::Gpu, &request).0 {
+            Plan::Load => true,
+            Plan::LoadAfterUnload(keys) => keys
+                .iter()
+                .all(|k| self.entries.get(k).is_some_and(|e| e.model.instance.image)),
+            Plan::Wait | Plan::Reject => false,
+        }
+    }
     fn drain(&mut self) {
+        // Loaded models with waiting requests go first, busy ones before idle ones: a model that has just finished
+        // loading serves its own request before another model's plan can evict it.
+        let queued: Vec<String> = self
+            .queue
+            .iter()
+            .map(|(model, _)| model.to_owned())
+            .collect();
+        let loaded_with_queue = |e: &&Entry| {
+            e.model.instance.state == State::Loaded && queued.contains(&e.model.instance.key)
+        };
         let preferred = self
             .entries
             .values()
-            .find(|e| e.model.instance.state == State::Loaded && e.model.instance.in_flight > 0)
+            .filter(loaded_with_queue)
+            .max_by_key(|e| e.model.instance.in_flight > 0)
+            .or_else(|| {
+                self.entries.values().find(|e| {
+                    e.model.instance.state == State::Loaded && e.model.instance.in_flight > 0
+                })
+            })
             .map(|e| e.model.instance.key.clone());
         let count = self.queue.len();
         for _ in 0..count {
@@ -502,6 +553,10 @@ impl Actor {
             let mut shortage = (pending.spec.bytes, 0, Place::Gpu);
             if self.unload.contains_key(&key) {
                 // An explicit unload takes precedence over new requests.
+            } else if state == State::Loaded && self.moves_to_gpu(&key, &pending.spec) {
+                // Placed on the CPU while another model held the GPU; now the GPU is free for it: unload it, and the
+                // request loads it again on the GPU.
+                self.stop(&key);
             } else if state == State::Loaded {
                 if let Some(running) = entry.running.as_ref() {
                     if running.spec.satisfies(&pending.spec) {

@@ -212,7 +212,7 @@ async fn a_model_waits_while_a_conflicting_model_is_still_loading() {
         0,
         false,
         FakeConfig {
-            load_delay: std::time::Duration::from_millis(40),
+            load_delay: std::time::Duration::from_millis(300),
             ..FakeConfig::default()
         },
     );
@@ -221,7 +221,24 @@ async fn a_model_waits_while_a_conflicting_model_is_still_loading() {
         tokio::spawn(async move { s.load(model("img").default_spec).await })
     };
     wait_state(&s, "img", State::Loading).await;
-    s.load(model("a").default_spec).await.unwrap();
+    let waiting = {
+        let s = s.clone();
+        tokio::spawn(async move { s.load(model("a").default_spec).await })
+    };
+    // While img is still loading, a waits in the queue: not refused, not started.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let status = s.status().await.unwrap();
+    let state_of = |key: &str| {
+        status
+            .instances
+            .iter()
+            .find(|i| i.key == key)
+            .map(|i| i.state)
+    };
+    assert_eq!(state_of("img"), Some(State::Loading));
+    assert_eq!(state_of("a"), Some(State::Unloaded));
+    assert!(!waiting.is_finished());
+    waiting.await.unwrap().unwrap();
     assert_eq!(place_of(&s, "a").await, Place::Gpu);
     loading.await.unwrap().unwrap();
     s.shutdown().await;
@@ -237,10 +254,49 @@ async fn without_an_image_model_the_gpu_is_used_and_the_cpu_model_stays_put() {
     s.load(model("img").default_spec).await.unwrap();
     s.load(model("b").default_spec).await.unwrap();
     assert_eq!(place_of(&s, "b").await, Place::Cpu);
-    // The image model goes away: b is not moved, it stays on the CPU until unloaded.
+    // The image model goes away: b stays on the CPU until it is used again, then it moves to the free GPU.
     s.unload("img".into()).await.unwrap();
     wait_state(&s, "img", State::Unloaded).await;
     assert_eq!(place_of(&s, "b").await, Place::Cpu);
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Gpu);
+    assert_eq!(s.status().await.unwrap().ram_used, 0);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_language_model_on_the_cpu_does_not_evict_another_one_to_move() {
+    use eliezer_core::scheduler::Place;
+    let s = placing(20);
+    s.load(model("img").default_spec).await.unwrap();
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Cpu);
+    s.unload("img".into()).await.unwrap();
+    wait_state(&s, "img", State::Unloaded).await;
+    // a takes the GPU (6 of 10); b would only fit by evicting a, so it stays on the CPU.
+    s.load(model("a").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "a").await, Place::Gpu);
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Cpu);
+    assert_eq!(place_of(&s, "a").await, Place::Gpu);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn after_the_grace_period_a_language_model_moves_from_the_cpu_to_the_gpu() {
+    use eliezer_core::scheduler::Place;
+    let (s, clock) = placing_full(20, true, FakeConfig::default());
+    s.load(model("img").default_spec).await.unwrap();
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Cpu);
+    // Still within the grace period: b stays on the CPU.
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Cpu);
+    clock
+        .0
+        .store(eliezer_core::scheduler::YIELD_GRACE_MS, Ordering::Relaxed);
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Gpu);
+    wait_state(&s, "img", State::Unloaded).await;
+    assert_eq!(s.status().await.unwrap().ram_used, 0);
     s.shutdown().await;
 }
 #[tokio::test]

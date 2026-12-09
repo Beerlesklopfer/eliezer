@@ -699,7 +699,13 @@ override it with the field `device`.
 - A model whose exclusive GPU conflict is still loading waits for that load (and then evicts or waits as usual)
   instead of being refused.
 - The planner runs per pool: only the instances of one pool compete for its budget. A model is not moved
-  between pools while loaded; it changes pool on the next load.
+  between pools while loaded; it changes pool on the next load. One exception: an idle language model left to
+  `auto` that was placed on the CPU because another model had priority on the GPU is unloaded and loaded on the GPU
+  with its next request, once nothing has priority there any more (for a speech model: two minutes after its last
+  use) and it fits without evicting another language model. A voice conversation thus keeps its language model on
+  the CPU while it goes on, and gets the GPU back after a pause.
+- Loaded models with waiting requests are served first, so that a model that has just finished loading answers its
+  own request before another model's plan may evict it.
 - Without a RAM budget nothing is placed on the CPU and the behavior is as before.
 - A rejection on the CPU reports `409 insufficient_memory` with a hint to raise `[cpu] ram_budget_gb`.
 - `GET /api/v1/status` reports `device` per model and `cpu.budget_bytes` / `cpu.used_bytes`;

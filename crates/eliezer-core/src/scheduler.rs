@@ -106,8 +106,9 @@ pub fn image_priority(instances: &[Instance], image_waiting: bool, now_ms: u64) 
 /// Where a model should go. Diffusion models always take the GPU. A language model asks for a
 /// device or leaves it to `auto`: it takes the GPU, except when CPU placement is available and
 /// a diffusion model has priority there, then it runs on the CPU instead of evicting the image
-/// model or waiting for it. A model already placed stays where it is until it is unloaded
-/// (no moving back and forth).
+/// model or waiting for it. A model placed on the CPU that way moves to the GPU with its next
+/// request once nothing has priority there and it fits without evicting another language model;
+/// the supervisor decides that (no moving back and forth between language models).
 pub fn choose_place(
     policy: DevicePolicy,
     image: bool,
