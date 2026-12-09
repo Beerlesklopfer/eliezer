@@ -182,3 +182,22 @@ fn an_idle_speech_model_gives_up_its_priority() {
     speech.state = State::Unloaded;
     assert!(image_priority(&[speech], true, LATER));
 }
+#[test]
+fn a_request_waits_for_a_language_model_that_is_still_loading() {
+    let mut loading = instance("old", 1, 6);
+    loading.state = State::Loading;
+    let request = instance("new", 1, 6);
+    // Once loaded, old can be evicted: wait instead of refusing.
+    assert_eq!(plan_load(&[loading.clone()], &request, 4), Plan::Wait);
+    // Not for a higher priority or pinned model, nor when it would not be enough.
+    let mut higher = loading.clone();
+    higher.priority = 2;
+    assert_eq!(plan_load(&[higher], &request, 4), Plan::Reject);
+    let mut pinned = loading.clone();
+    pinned.pinned = true;
+    assert_eq!(plan_load(&[pinned], &request, 4), Plan::Reject);
+    assert_eq!(
+        plan_load(&[loading], &instance("big", 1, 20), 4),
+        Plan::Reject
+    );
+}

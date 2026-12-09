@@ -703,9 +703,13 @@ override it with the field `device`.
   `auto` that was placed on the CPU because another model had priority on the GPU is unloaded and loaded on the GPU
   with its next request, once nothing has priority there any more (for a speech model: two minutes after its last
   use) and it fits without evicting another language model. A voice conversation thus keeps its language model on
-  the CPU while it goes on, and gets the GPU back after a pause.
+  the CPU while it goes on, and gets the GPU back after a pause. A pinned model does not move, nor does any model
+  while another one loads or unloads. If the GPU no longer fits without evicting a language model when the reload
+  comes (a speech request arrived meanwhile), the model goes back to the CPU.
 - Loaded models with waiting requests are served first, so that a model that has just finished loading answers its
-  own request before another model's plan may evict it.
+  own request before another model's plan may evict it. A request that would evict a model still loading waits for
+  that load instead of being refused. Each queued request is looked at once per pass, so a model whose requests must
+  wait does not hold up the others.
 - Without a RAM budget nothing is placed on the CPU and the behavior is as before.
 - A rejection on the CPU reports `409 insufficient_memory` with a hint to raise `[cpu] ram_budget_gb`.
 - `GET /api/v1/status` reports `device` per model and `cpu.budget_bytes` / `cpu.used_bytes`;

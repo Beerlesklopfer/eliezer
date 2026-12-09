@@ -50,8 +50,9 @@ pub struct Instance {
     pub pinned: bool,
     pub image: bool,
     /// An exclusive GPU job (speech recognition, speech synthesis, music) that gives up its priority over
-    /// language models while it is loaded but has nothing to do: a language model then evicts it instead of
-    /// running on the CPU. Diffusion models keep their priority while they are loaded.
+    /// language models once it is loaded, has nothing to do and was last used `YIELD_GRACE_MS` ago: a language
+    /// model then evicts it instead of running on the CPU. Diffusion models keep their priority while they are
+    /// loaded.
     pub yields_when_idle: bool,
     pub in_flight: usize,
     pub last_used_ms: u64,
@@ -186,6 +187,15 @@ pub fn plan_load(instances: &[Instance], request: &Instance, free: u64) -> Plan 
     {
         potential = potential.saturating_add(i.bytes);
     }
+    // A model still loading can be evicted once it is loaded (and has served the request it was loaded for).
+    for i in instances.iter().filter(|i| {
+        i.key != request.key
+            && i.state == State::Loading
+            && !i.pinned
+            && (request.image || i.image || i.priority <= request.priority)
+    }) {
+        potential = potential.saturating_add(i.bytes);
+    }
     // Something is on its way out, or a conflicting model is still loading (it can be evicted or waited for once
     // it is loaded): wait instead of refusing.
     let pending = instances.iter().any(|i| i.state == State::Unloading)
@@ -194,10 +204,9 @@ pub fn plan_load(instances: &[Instance], request: &Instance, free: u64) -> Plan 
             .filter(exclusive_conflict)
             .any(|i| i.state == State::Loading);
     if (potential >= request.bytes
-        && instances
-            .iter()
-            .filter(exclusive_conflict)
-            .all(|i| !i.pinned && (i.state == State::Loaded || i.state == State::Unloading)))
+        && instances.iter().filter(exclusive_conflict).all(|i| {
+            !i.pinned && matches!(i.state, State::Loaded | State::Loading | State::Unloading)
+        }))
         || pending
     {
         Plan::Wait

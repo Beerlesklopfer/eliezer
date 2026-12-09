@@ -110,6 +110,9 @@ struct Entry {
     failed_ms: u64,
     /// Removed from the configuration: refuses new requests and unloads once idle.
     retired: bool,
+    /// Unloaded from the CPU to move to the GPU: the next load takes the GPU only if that evicts no other
+    /// language model, else it goes back to the CPU.
+    moving: bool,
 }
 struct Actor {
     entries: BTreeMap<String, Entry>,
@@ -141,6 +144,7 @@ impl Supervisor {
                             place: Place::Gpu,
                             failed_ms: 0,
                             retired: false,
+                            moving: false,
                         },
                     )
                 })
@@ -369,6 +373,7 @@ impl Actor {
                             place: Place::Gpu,
                             failed_ms: 0,
                             retired: false,
+                            moving: false,
                         },
                     );
                 }
@@ -401,6 +406,7 @@ impl Actor {
             return;
         };
         entry.place = place;
+        entry.moving = false;
         // The backend is told where, never "auto".
         spec.device = place.device();
         entry.model.instance.state = State::Loading;
@@ -489,9 +495,18 @@ impl Actor {
         if entry.place != Place::Cpu
             || spec.device != DevicePolicy::Auto
             || instance.image
+            || instance.pinned
             || instance.in_flight > 0
             || self.unload.contains_key(key)
         {
+            return false;
+        }
+        // Not while another model loads or unloads (another move among them): the plan below would rest on memory
+        // that is about to change.
+        if self.entries.values().any(|e| {
+            e.model.instance.key != key
+                && matches!(e.model.instance.state, State::Loading | State::Unloading)
+        }) {
             return false;
         }
         let image_waiting = self.queue.iter().any(|(model, _)| {
@@ -505,7 +520,11 @@ impl Actor {
         let mut request = instance.clone();
         request.bytes = spec.bytes;
         request.state = State::Unloaded;
-        match self.plan_in(Place::Gpu, &request).0 {
+        self.evicts_no_language_model(&self.plan_in(Place::Gpu, &request).0)
+    }
+    /// Whether a plan loads right away or after evicting only image, speech or music models.
+    fn evicts_no_language_model(&self, plan: &Plan) -> bool {
+        match plan {
             Plan::Load => true,
             Plan::LoadAfterUnload(keys) => keys
                 .iter()
@@ -536,6 +555,9 @@ impl Actor {
             })
             .map(|e| e.model.instance.key.clone());
         let count = self.queue.len();
+        // Requests that must wait go back after the pass, so that each is looked at once and a model whose requests
+        // wait does not take every turn of the pass from the others.
+        let mut kept = Vec::new();
         for _ in 0..count {
             let Some((key, item)) = self.queue.pop(preferred.as_deref()) else {
                 break;
@@ -556,6 +578,9 @@ impl Actor {
             } else if state == State::Loaded && self.moves_to_gpu(&key, &pending.spec) {
                 // Placed on the CPU while another model held the GPU; now the GPU is free for it: unload it, and the
                 // request loads it again on the GPU.
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    entry.moving = true;
+                }
                 self.stop(&key);
             } else if state == State::Loaded {
                 if let Some(running) = entry.running.as_ref() {
@@ -601,6 +626,18 @@ impl Actor {
                         outcome = on_cpu;
                     }
                 }
+                // A model moving to the GPU does not take it from another language model, nor wait for it: if the
+                // GPU no longer fits as it did when the move was decided, it goes back to the CPU.
+                if self.entries.get(&key).is_some_and(|e| e.moving)
+                    && place == Place::Gpu
+                    && !self.evicts_no_language_model(&outcome.0)
+                {
+                    let on_cpu = self.plan_in(Place::Cpu, &request);
+                    if !matches!(on_cpu.0, Plan::Reject) {
+                        place = Place::Cpu;
+                        outcome = on_cpu;
+                    }
+                }
                 match outcome.0 {
                     Plan::Load => self.start(pending.spec.clone(), place),
                     Plan::LoadAfterUnload(keys) => {
@@ -616,14 +653,14 @@ impl Actor {
                 }
             }
             if keep {
-                let _ = self.queue.push(
+                kept.push((
                     key,
                     Queued {
                         value: pending,
                         id: item.id,
                         enqueued_ms: item.enqueued_ms,
                     },
-                );
+                ));
             } else {
                 let (needed, free, place) = shortage;
                 let _ = pending.reply.send(Err(Error::InsufficientMemory {
@@ -632,6 +669,9 @@ impl Actor {
                     place,
                 }));
             }
+        }
+        for (key, item) in kept {
+            let _ = self.queue.push(key, item);
         }
     }
     async fn run(mut self, mut rx: mpsc::Receiver<Command>) {
@@ -690,6 +730,10 @@ impl Actor {
                             let _ = reply.send(Ok(()));
                         }
                         Some(_) => {
+                            // An explicit unload ends a move: the next load decides afresh.
+                            if let Some(entry) = self.entries.get_mut(&key) {
+                                entry.moving = false;
+                            }
                             self.unload.entry(key.clone()).or_default().push(reply);
                             self.stop(&key);
                         }

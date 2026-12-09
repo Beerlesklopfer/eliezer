@@ -236,6 +236,10 @@ pub struct FakeConfig {
     pub chunk_delay: Duration,
     pub chunks: Vec<Chunk>,
     pub fail_load: bool,
+    /// While set, loading onto the GPU fails; loading onto the CPU works.
+    pub fail_on_gpu: Arc<AtomicBool>,
+    /// A load waits for a permit here before it goes on (tests hold a load as long as they need).
+    pub load_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Loading fails as if the model file had been moved away.
     pub missing_file: bool,
     pub crash_after: Option<usize>,
@@ -254,6 +258,8 @@ impl Default for FakeConfig {
                 },
             ],
             fail_load: false,
+            fail_on_gpu: Arc::default(),
+            load_gate: None,
             missing_file: false,
             crash_after: None,
         }
@@ -284,6 +290,17 @@ impl Backend for FakeBackend {
                 return Err(BackendError::InvalidRequest);
             }
             tokio::time::sleep(self.config.load_delay).await;
+            if let Some(gate) = &self.config.load_gate {
+                gate.acquire()
+                    .await
+                    .map_err(|_| BackendError::Unavailable)?
+                    .forget();
+            }
+            if self.config.fail_on_gpu.load(Ordering::Relaxed)
+                && spec.device == eliezer_core::config::DevicePolicy::Gpu
+            {
+                return Err(BackendError::Unavailable);
+            }
             if self.config.missing_file {
                 return Err(BackendError::ModelFile);
             }

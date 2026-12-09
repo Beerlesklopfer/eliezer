@@ -141,6 +141,16 @@ fn placing_with(ram_budget: u64, yields: bool) -> Supervisor {
     placing_full(ram_budget, yields, FakeConfig::default()).0
 }
 fn placing_full(ram_budget: u64, yields: bool, fake: FakeConfig) -> (Supervisor, Arc<TestClock>) {
+    placing_models(vec![model("a"), model("b")], ram_budget, yields, fake)
+}
+/// The language models given, an image (or speech) model "img", a GPU of 10 and no idle unloading: tests that move
+/// the clock past the grace period must not see the idle timer do the work instead.
+fn placing_models(
+    models: Vec<Model>,
+    ram_budget: u64,
+    yields: bool,
+    fake: FakeConfig,
+) -> (Supervisor, Arc<TestClock>) {
     let clock = Arc::new(TestClock::default());
     let image = Model {
         instance: Instance {
@@ -151,14 +161,16 @@ fn placing_full(ram_budget: u64, yields: bool, fake: FakeConfig) -> (Supervisor,
         default_spec: model("img").default_spec,
         max_context: 4096,
     };
+    let mut models = models;
+    models.push(image);
     let supervisor = Supervisor::spawn(
-        vec![model("a"), model("b"), image],
+        models,
         Arc::new(FakeBackend::new(fake)),
         clock.clone(),
         Settings {
             budget: 10,
             ram_budget,
-            idle_ms: 1000,
+            idle_ms: u64::MAX / 2,
             wait_ms: 100,
             queue_max: 4,
             retry_ms: 30,
@@ -190,7 +202,7 @@ async fn a_language_model_evicts_an_idle_speech_model_instead_of_using_the_cpu()
     use eliezer_core::scheduler::Place;
     let (s, clock) = placing_full(20, true, FakeConfig::default());
     s.load(model("img").default_spec).await.unwrap();
-    // Within the grace period after its last use the speech model keeps the GPU; a goes to the CPU.
+    // Within the grace period after its last use the speech model keeps the GPU; b goes to the CPU.
     s.load(model("b").default_spec).await.unwrap();
     assert_eq!(place_of(&s, "b").await, Place::Cpu);
     clock
@@ -203,19 +215,37 @@ async fn a_language_model_evicts_an_idle_speech_model_instead_of_using_the_cpu()
     assert_eq!(s.status().await.unwrap().ram_used, 6);
     s.shutdown().await;
 }
+/// A supervisor whose loads each wait for a permit of the returned gate.
+fn gated(
+    ram_budget: u64,
+    yields: bool,
+) -> (Supervisor, Arc<TestClock>, Arc<tokio::sync::Semaphore>) {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (s, clock) = placing_full(
+        ram_budget,
+        yields,
+        FakeConfig {
+            load_gate: Some(gate.clone()),
+            ..FakeConfig::default()
+        },
+    );
+    (s, clock, gate)
+}
+async fn state_of(s: &Supervisor, key: &str) -> State {
+    let status = s.status().await.unwrap();
+    status
+        .instances
+        .into_iter()
+        .find(|i| i.key == key)
+        .map(|i| i.state)
+        .unwrap()
+}
 #[tokio::test]
 async fn a_model_waits_while_a_conflicting_model_is_still_loading() {
     use eliezer_core::scheduler::Place;
     // Without a RAM budget the language model needs the GPU the image model is loading onto: it waits for the load
     // instead of being refused.
-    let (s, _clock) = placing_full(
-        0,
-        false,
-        FakeConfig {
-            load_delay: std::time::Duration::from_millis(300),
-            ..FakeConfig::default()
-        },
-    );
+    let (s, _clock, gate) = gated(0, false);
     let loading = {
         let s = s.clone();
         tokio::spawn(async move { s.load(model("img").default_spec).await })
@@ -225,26 +255,48 @@ async fn a_model_waits_while_a_conflicting_model_is_still_loading() {
         let s = s.clone();
         tokio::spawn(async move { s.load(model("a").default_spec).await })
     };
-    // While img is still loading, a waits in the queue: not refused, not started.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let status = s.status().await.unwrap();
-    let state_of = |key: &str| {
-        status
-            .instances
-            .iter()
-            .find(|i| i.key == key)
-            .map(|i| i.state)
-    };
-    assert_eq!(state_of("img"), Some(State::Loading));
-    assert_eq!(state_of("a"), Some(State::Unloaded));
+    // However long img takes, a stays queued: neither refused nor started.
+    for _ in 0..5 {
+        s.tick().await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(state_of(&s, "img").await, State::Loading);
+    assert_eq!(state_of(&s, "a").await, State::Unloaded);
     assert!(!waiting.is_finished());
+    gate.add_permits(2);
+    loading.await.unwrap().unwrap();
     waiting.await.unwrap().unwrap();
     assert_eq!(place_of(&s, "a").await, Place::Gpu);
-    loading.await.unwrap().unwrap();
     s.shutdown().await;
 }
 #[tokio::test]
-async fn without_an_image_model_the_gpu_is_used_and_the_cpu_model_stays_put() {
+async fn a_request_waiting_for_a_conflicting_load_still_times_out() {
+    let (s, clock, gate) = gated(0, false);
+    let loading = {
+        let s = s.clone();
+        tokio::spawn(async move { s.load(model("img").default_spec).await })
+    };
+    wait_state(&s, "img", State::Loading).await;
+    let waiting = {
+        let s = s.clone();
+        tokio::spawn(async move { s.load(model("a").default_spec).await })
+    };
+    for _ in 0..3 {
+        s.tick().await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    assert!(!waiting.is_finished());
+    clock.0.store(100, Ordering::Relaxed);
+    s.tick().await.unwrap();
+    assert!(matches!(waiting.await.unwrap(), Err(Error::Timeout)));
+    // img's own request waited as long, so it times out too; the load itself goes on.
+    assert!(matches!(loading.await.unwrap(), Err(Error::Timeout)));
+    gate.add_permits(1);
+    wait_state(&s, "img", State::Loaded).await;
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_cpu_model_moves_to_the_gpu_with_its_next_request_once_the_image_model_is_gone() {
     use eliezer_core::scheduler::Place;
     let s = placing(20);
     s.load(model("a").default_spec).await.unwrap();
@@ -297,6 +349,138 @@ async fn after_the_grace_period_a_language_model_moves_from_the_cpu_to_the_gpu()
     assert_eq!(place_of(&s, "b").await, Place::Gpu);
     wait_state(&s, "img", State::Unloaded).await;
     assert_eq!(s.status().await.unwrap().ram_used, 0);
+    s.shutdown().await;
+}
+/// b placed on the CPU while the speech model img held the GPU, and the clock past the grace period.
+async fn b_on_the_cpu_after_the_grace(s: &Supervisor, clock: &TestClock) {
+    use eliezer_core::scheduler::Place;
+    s.load(model("img").default_spec).await.unwrap();
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(s, "b").await, Place::Cpu);
+    clock
+        .0
+        .store(eliezer_core::scheduler::YIELD_GRACE_MS, Ordering::Relaxed);
+}
+#[tokio::test]
+async fn a_pinned_language_model_on_the_cpu_does_not_move() {
+    use eliezer_core::scheduler::Place;
+    let mut b = model("b");
+    b.instance.pinned = true;
+    let (s, clock) = placing_models(vec![model("a"), b], 20, true, FakeConfig::default());
+    b_on_the_cpu_after_the_grace(&s, &clock).await;
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(place_of(&s, "b").await, Place::Cpu);
+    // The speech model can still have the GPU.
+    s.load(model("img").default_spec).await.unwrap();
+    assert_eq!(state_of(&s, "img").await, State::Loaded);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn requests_queued_during_a_move_each_get_one_answer() {
+    use eliezer_core::scheduler::Place;
+    let (s, clock) = placing_full(
+        20,
+        true,
+        FakeConfig {
+            load_delay: std::time::Duration::from_millis(20),
+            ..FakeConfig::default()
+        },
+    );
+    b_on_the_cpu_after_the_grace(&s, &clock).await;
+    let requests: Vec<_> = (0..3)
+        .map(|_| {
+            let s = s.clone();
+            tokio::spawn(async move {
+                s.acquire(model("b").default_spec)
+                    .await
+                    .map(|l| l.running.generation)
+            })
+        })
+        .collect();
+    let mut generations = Vec::new();
+    for request in requests {
+        generations.push(request.await.unwrap().unwrap());
+    }
+    // All three are served by the one load on the GPU.
+    generations.dedup();
+    assert_eq!(generations.len(), 1, "{generations:?}");
+    assert_eq!(place_of(&s, "b").await, Place::Gpu);
+    assert_eq!(s.status().await.unwrap().ram_used, 0);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn an_explicit_unload_during_a_move_is_honoured_and_the_request_still_served() {
+    use eliezer_core::scheduler::Place;
+    let gate = Arc::new(tokio::sync::Semaphore::new(2));
+    let (s, clock) = placing_full(
+        20,
+        true,
+        FakeConfig {
+            load_gate: Some(gate.clone()),
+            ..FakeConfig::default()
+        },
+    );
+    b_on_the_cpu_after_the_grace(&s, &clock).await;
+    let request = {
+        let s = s.clone();
+        tokio::spawn(async move { s.load(model("b").default_spec).await })
+    };
+    // The move unloads b from the CPU and starts it on the GPU, where the gate holds it.
+    wait_state(&s, "b", State::Loading).await;
+    assert_eq!(place_of(&s, "b").await, Place::Gpu);
+    let unload = {
+        let s = s.clone();
+        tokio::spawn(async move { s.unload("b".into()).await })
+    };
+    gate.add_permits(2);
+    unload.await.unwrap().unwrap();
+    request.await.unwrap().unwrap();
+    assert_eq!(state_of(&s, "b").await, State::Loaded);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_failed_load_after_a_move_answers_the_request_with_an_error() {
+    let fake = FakeConfig::default();
+    let fail_on_gpu = fake.fail_on_gpu.clone();
+    let (s, clock) = placing_full(20, true, fake);
+    b_on_the_cpu_after_the_grace(&s, &clock).await;
+    fail_on_gpu.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        s.load(model("b").default_spec).await,
+        Err(Error::Backend)
+    ));
+    assert_eq!(state_of(&s, "b").await, State::Failed);
+    // Nothing still holds system memory for it.
+    assert_eq!(s.status().await.unwrap().ram_used, 0);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_model_that_has_just_loaded_serves_its_request_before_another_plan_evicts_it() {
+    // No RAM budget: a and b (6 each) do not fit the GPU (10) together; b's plan would evict an idle a.
+    let (s, _clock) = placing_full(
+        0,
+        false,
+        FakeConfig {
+            load_delay: std::time::Duration::from_millis(20),
+            ..FakeConfig::default()
+        },
+    );
+    let first = {
+        let s = s.clone();
+        tokio::spawn(async move {
+            s.acquire(model("a").default_spec)
+                .await
+                .map(|l| l.running.generation)
+        })
+    };
+    wait_state(&s, "a", State::Loading).await;
+    let second = {
+        let s = s.clone();
+        tokio::spawn(async move { s.load(model("b").default_spec).await })
+    };
+    // a is served by its first load (generation 0), not evicted and loaded again.
+    assert_eq!(first.await.unwrap().unwrap(), 0);
+    second.await.unwrap().unwrap();
     s.shutdown().await;
 }
 #[tokio::test]

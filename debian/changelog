@@ -9,8 +9,10 @@ eliezer (0.6.0) UNRELEASED; urgency=low
   * A model that needs the GPU while a conflicting model is still loading there waits for the load instead of being
     refused with "insufficient memory".
   * A language model placed on the CPU while another model held the GPU moves to the GPU with its next request once
-    nothing has priority there and it fits without evicting another language model. Loaded models with waiting
-    requests are served first.
+    nothing has priority there and it fits without evicting another language model; pinned models stay, and no
+    model moves while another one loads or unloads. Loaded models with waiting requests are served first, a request
+    that would evict a model still loading waits for it, and a model whose requests wait no longer holds up the
+    others' requests until the next tick.
   * Bundle only the GPU kernel files of the target architecture (`AMDGPU_TARGETS`, the installed card by default; `BUNDLE_ALL_ARCHS=1`
     keeps all): the ROCm package is 1.05 GB (1.76 GB unpacked) instead of 2.99 GB (6.8 GB) for `gfx1100`, so it installs on a root
     file system with a few GB free. Bundle `whisper-server` (built statically, license text included) and take the model families of
