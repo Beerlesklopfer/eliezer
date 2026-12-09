@@ -456,3 +456,46 @@ fn multibyte_text_is_never_split() {
         &[text("Grüße ✓ 日本語"), tool(0, "f", "{\"s\":\"ÄÖ ✓\"}")],
     );
 }
+
+#[test]
+fn two_bare_calls_in_a_row_are_two_calls() {
+    let input = "<function=read>\n<parameter=path>\na.txt\n</parameter>\n</function>\n<function=read>\n<parameter=path>\nb.txt\n</parameter>\n</function>";
+    let expected = vec![
+        tool(0, "read", "{\"path\":\"a.txt\"}"),
+        tool(1, "read", "{\"path\":\"b.txt\"}"),
+    ];
+    for chunks in bare(input, &["read"]) {
+        assert_eq!(chunks, expected);
+    }
+}
+
+#[test]
+fn a_bare_call_ends_at_its_function_close_and_does_not_swallow_a_later_call() {
+    let input = "<function=read>\n<parameter=path>\na.txt\n</parameter>\n</function>\nThen text.\n<tool_call>\n<function=write>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>";
+    let expected = vec![
+        tool(0, "read", "{\"path\":\"a.txt\"}"),
+        text("Then text."),
+        tool(1, "write", "{\"x\":1}"),
+    ];
+    for chunks in bare(input, &["read", "write"]) {
+        assert_eq!(chunks, expected);
+    }
+}
+
+#[test]
+fn a_bare_call_that_is_text_keeps_its_newlines() {
+    for chunks in bare("Example:\n<function=read>no end", &["read"]) {
+        assert_eq!(chunks, vec![text("Example:\n<function=read>no end")]);
+    }
+}
+
+#[test]
+fn a_bare_call_right_after_thinking_is_a_call() {
+    let input = "abc<think>t</think>\n\n<function=read>\n<parameter=path>\na.txt\n</parameter>\n</function>";
+    for chunks in bare(input, &["read"]) {
+        assert!(
+            chunks.contains(&tool(0, "read", "{\"path\":\"a.txt\"}")),
+            "{chunks:?}"
+        );
+    }
+}

@@ -127,6 +127,8 @@ pub struct OutputParser {
     bare_tools: Vec<String>,
     /// The current tool call started with a bare `<function=`.
     bare_call: bool,
+    /// Newlines dropped before a bare `<function=` as layout; they come back if the call turns out to be text.
+    bare_lead: String,
     /// The answer text emitted so far ends a line (or there is none yet).
     line_start: bool,
 }
@@ -149,6 +151,7 @@ impl OutputParser {
             tool_count: 0,
             bare_tools: Vec::new(),
             bare_call: false,
+            bare_lead: String::new(),
             line_start: true,
         }
     }
@@ -284,6 +287,11 @@ impl OutputParser {
             if trim_before_tool && opens_tool {
                 before = before.trim_end_matches('\n');
             }
+            self.bare_lead = if marker == Marker::OpenBareTool {
+                self.buf[before.len()..pos].to_string()
+            } else {
+                String::new()
+            };
             let before = before.to_string();
             self.emit_text(out, &before);
             let keep_marker = marker == Marker::OpenBareTool;
@@ -355,6 +363,8 @@ impl OutputParser {
             emit(out, Kind::Thinking, &self.buf[..pos]);
             self.buf.drain(..pos + len);
             self.state = State::Text;
+            // The answer starts on a fresh line after the thinking block.
+            self.line_start = true;
             // The templates print "\n\n" between "</think>" and the answer.
             self.skip = if self.format == Format::Gemma4 {
                 Skip::None
@@ -375,6 +385,9 @@ impl OutputParser {
     }
 
     fn step_tool(&mut self, out: &mut Vec<Chunk>, last: bool) -> bool {
+        if self.bare_call {
+            return self.step_bare_tool(out, last);
+        }
         let close = self.tool_close();
         if let Some(pos) = self.buf.find(close) {
             let body: String = self.buf.drain(..pos + close.len()).collect();
@@ -385,46 +398,63 @@ impl OutputParser {
             };
             match parsed {
                 Some((name, arguments)) => self.emit_tool(out, name, arguments),
-                // A bare call that is no call after all was text.
-                None if self.bare_call => {
-                    let text = format!("{body}{close}");
-                    self.emit_text(out, &text);
-                }
                 None => tracing::warn!("Tool call with unreadable body dropped"),
             }
             self.leave_tool();
+            self.line_start = true;
             return true;
         }
         if last {
-            if self.bare_call {
-                // Qwen3-Coder may end a bare call at `</function>` without `</tool_call>`.
-                let end = self
-                    .buf
-                    .find("</function>")
-                    .map(|at| at + "</function>".len());
-                let parsed = end.and_then(|end| parse_qwen_call(&self.buf[..end]));
-                let rest: String = match (parsed, end) {
-                    (Some((name, arguments)), Some(end)) => {
-                        self.emit_tool(out, name, arguments);
-                        self.buf.drain(..end);
-                        std::mem::take(&mut self.buf)
-                    }
-                    _ => std::mem::take(&mut self.buf),
-                };
-                self.emit_text(out, rest.trim_start_matches('\n'));
-                self.leave_tool();
-                return false;
-            }
             tracing::warn!("Unterminated tool call dropped at the end of the output");
             self.buf.clear();
         }
         false
     }
 
+    /// A call that started with a bare `<function=` ends at its `</function>`, with an optional `</tool_call>` right
+    /// after it. What follows is parsed again as answer text (it may hold the next call). A call that cannot be read,
+    /// or that never ends, was text after all.
+    fn step_bare_tool(&mut self, out: &mut Vec<Chunk>, last: bool) -> bool {
+        const FUNCTION_CLOSE: &str = "</function>";
+        const TOOL_CLOSE: &str = "</tool_call>";
+        let Some(pos) = self.buf.find(FUNCTION_CLOSE) else {
+            if last {
+                let text = format!("{}{}", std::mem::take(&mut self.bare_lead), self.buf);
+                self.buf.clear();
+                self.leave_tool();
+                self.emit_text(out, &text);
+            }
+            return false;
+        };
+        let mut end = pos + FUNCTION_CLOSE.len();
+        let after = &self.buf[end..];
+        let gap = after.len() - after.trim_start_matches(['\n', ' ']).len();
+        let next = &after[gap..];
+        if next.starts_with(TOOL_CLOSE) {
+            end += gap + TOOL_CLOSE.len();
+        } else if !last && TOOL_CLOSE.starts_with(next) {
+            // A `</tool_call>` may still be on its way.
+            return false;
+        } else {
+            // The newlines after the call are layout.
+            end += gap;
+        }
+        let call: String = self.buf.drain(..end).collect();
+        let lead = std::mem::take(&mut self.bare_lead);
+        self.leave_tool();
+        match parse_qwen_call(&call[..pos + FUNCTION_CLOSE.len()]) {
+            Some((name, arguments)) => {
+                self.emit_tool(out, name, arguments);
+                self.line_start = true;
+            }
+            None => self.emit_text(out, &format!("{lead}{call}")),
+        }
+        true
+    }
+
     fn leave_tool(&mut self) {
         self.state = State::Text;
         self.bare_call = false;
-        self.line_start = true;
     }
 
     fn emit_tool(&mut self, out: &mut Vec<Chunk>, name: String, arguments: String) {
