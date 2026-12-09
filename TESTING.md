@@ -33,10 +33,12 @@ git rev-parse --short HEAD          # note the commit for your report
 CARGO_TARGET_DIR=target/gpu cargo build --release --locked -p eliezer --features cuda
 ```
 
-For ROCm, the reference machine builds with position-independent code:
+For ROCm, the reference machine builds with position-independent code and, for now, without flash attention:
+ROCm 7.2 cannot compile two of its kernels for gfx1100 in the current llama.cpp (llama.cpp issue #34167). With
+another ROCm version or card, try without `GGML_CUDA_FA=OFF` first and report what happens.
 
 ```bash
-CARGO_TARGET_DIR=target/gpu CMAKE_POSITION_INDEPENDENT_CODE=ON CMAKE_HIP_FLAGS=-fPIC \
+CARGO_TARGET_DIR=target/gpu CMAKE_POSITION_INDEPENDENT_CODE=ON CMAKE_HIP_FLAGS=-fPIC GGML_CUDA_FA=OFF \
   cargo build --release --locked -p eliezer --features rocm
 ```
 

@@ -469,8 +469,43 @@ fn qwen4_template_with_generation_blocks_renders() {
 #[test]
 fn generation_tags_keep_their_whitespace_control() {
     let template = compile(
-        "{{ 'x' }}  {%- generation %}y{% endgeneration -%}  z|{% generation %}a{% endgeneration %}",
+        "{{ 'x' }}  {%- generation %}y{% endgeneration -%}  z|{% generation %}a{% endgeneration %}|{%+ generation +%}b{%+ endgeneration +%}",
     );
     let text = template.render(&options(&[])).expect("renders");
-    assert_eq!(text, "xyz|a");
+    assert_eq!(text, "xyz|a|b");
+}
+
+#[test]
+fn a_generation_block_has_its_own_scope() {
+    // As in transformers: a `set` inside the block does not leak out.
+    let template = compile(
+        "{% set v = 'outer' %}{% generation %}{% set v = 'inner' %}{{ v }}{% endgeneration %}|{{ v }}",
+    );
+    assert_eq!(
+        template.render(&options(&[])).expect("renders"),
+        "inner|outer"
+    );
+}
+
+#[test]
+fn templates_without_generation_tags_render_as_before() {
+    // String literals and comments that look like tags are left alone.
+    let source = "{# {% not a tag #}{{ '{%' ~ ' generation %}' }}{% if true %}ok{% endif %}";
+    assert_eq!(
+        compile(source).render(&options(&[])).expect("renders"),
+        "{% generation %}ok"
+    );
+}
+
+#[test]
+fn an_empty_tag_is_a_compile_error_not_a_panic() {
+    for source in ["{%-%}", "{%+%}", "{%%}", "{% generation"] {
+        assert!(
+            matches!(
+                ChatTemplate::new(source, "<bos>", "<eos>"),
+                Err(TemplateError::Compile(_))
+            ),
+            "{source}"
+        );
+    }
 }

@@ -186,9 +186,11 @@ pub fn strict_alternation(messages: &[Json]) -> Vec<Json> {
 }
 
 /// Hugging Face transformers knows `{% generation %}` … `{% endgeneration %}`, which only marks the assistant's
-/// tokens for training masks and renders its body unchanged (Qwen4 uses it); minijinja does not know the
-/// statement. It becomes `{% if true %}` … `{% endif %}`, which renders the same and keeps the whitespace
-/// control (`{%-`, `-%}`) of the original tags.
+/// tokens for training masks and renders its body unchanged in a scope of its own (Qwen4 uses it); minijinja does not
+/// know the statement. It becomes `{% with %}` … `{% endwith %}`, which renders the same, keeps a `{% set %}` inside
+/// from leaking out, and keeps the whitespace control (`{%-`, `-%}`, `{%+`, `+%}`) of the original tags. The rewrite is
+/// lexical: a tag spelled out inside a string literal or a `{% raw %}` block is rewritten too, which no known template
+/// does.
 fn without_generation_tags(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
@@ -200,14 +202,21 @@ fn without_generation_tags(source: &str) -> String {
             return out;
         };
         let inner = &tag[2..end];
-        let open = inner.strip_prefix(['-', '+']).map_or("", |_| &inner[..1]);
-        let close = inner
-            .strip_suffix(['-', '+'])
-            .map_or("", |_| &inner[inner.len() - 1..]);
-        let word = inner[open.len()..inner.len() - close.len()].trim();
+        let open = if inner.starts_with(['-', '+']) {
+            &inner[..1]
+        } else {
+            ""
+        };
+        let body = &inner[open.len()..];
+        let close = if body.ends_with(['-', '+']) {
+            &body[body.len() - 1..]
+        } else {
+            ""
+        };
+        let word = body[..body.len() - close.len()].trim();
         match word {
-            "generation" => out.push_str(&format!("{{%{open} if true {close}%}}")),
-            "endgeneration" => out.push_str(&format!("{{%{open} endif {close}%}}")),
+            "generation" => out.push_str(&format!("{{%{open} with {close}%}}")),
+            "endgeneration" => out.push_str(&format!("{{%{open} endwith {close}%}}")),
             _ => out.push_str(&tag[..end + 2]),
         }
         rest = &tag[end + 2..];

@@ -165,6 +165,19 @@ fn worker(
             return;
         }
     };
+    // A chat model whose template cannot be used fails its load instead of reporting ready and ending; it is
+    // checked before the context and the projector take memory.
+    let prompting = if setup.embedding {
+        None
+    } else {
+        match prompting(&model, &setup.key) {
+            Some(prompting) => Some(prompting),
+            None => {
+                let _ = ready.send(Err(BackendError::Unavailable));
+                return;
+            }
+        }
+    };
     let slots = if setup.embedding { 1 } else { setup.parallel };
     let Some((mut context, ubatch)) = create_context(&model, backend, setup, slots) else {
         tracing::error!(model = %setup.key, "The context cannot be created");
@@ -181,18 +194,6 @@ fn worker(
                 return;
             }
         },
-    };
-    // A chat model whose template cannot be used fails its load instead of reporting ready and ending.
-    let prompting = if setup.embedding {
-        None
-    } else {
-        match prompting(&model) {
-            Some(prompting) => Some(prompting),
-            None => {
-                let _ = ready.send(Err(BackendError::Unavailable));
-                return;
-            }
-        }
     };
     tracing::info!(
         event = "model_loaded",
@@ -421,7 +422,7 @@ fn token_text(model: &LlamaModel, token: LlamaToken) -> String {
         .to_owned()
 }
 
-fn prompting(model: &LlamaModel) -> Option<Prompting> {
+fn prompting(model: &LlamaModel, key: &str) -> Option<Prompting> {
     let source = model
         .chat_template(None)
         .ok()
@@ -433,7 +434,7 @@ fn prompting(model: &LlamaModel) -> Option<Prompting> {
         &token_text(model, vocab.bos()),
         &token_text(model, vocab.eos()),
     )
-    .map_err(|error| tracing::error!(%error, "The chat template of the model cannot be used"))
+    .map_err(|error| tracing::error!(model = %key, %error, "The chat template of the model cannot be used"))
     .ok()?;
     Some(Prompting {
         template,
