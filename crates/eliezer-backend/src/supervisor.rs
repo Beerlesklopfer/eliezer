@@ -63,6 +63,9 @@ pub struct StatusInfo {
     pub places: Vec<(String, Place)>,
     /// Bytes the instances on the CPU hold.
     pub ram_used: u64,
+    /// Per model: the system memory it needs beside its GPU share (`Model::host_bytes`) and the share it holds now
+    /// beside the GPU (0 unless it is loaded, loading or unloading on the GPU).
+    pub hosts: Vec<(String, u64, u64)>,
     /// Waiting requests as (model, enqueued_ms), in queue order.
     pub queue: Vec<(String, u64)>,
 }
@@ -473,7 +476,8 @@ impl Actor {
         if place == Place::Cpu {
             let mut whole = request.clone();
             whole.bytes = whole.bytes.saturating_add(host);
-            let (plan, free) = self.plan_pool(Place::Cpu, &whole);
+            // As for a share beside the GPU: idle GPU models holding RAM may be evicted for it, busy ones waited for.
+            let (plan, free) = self.plan_beside(request, whole.bytes, &[]);
             return (
                 plan,
                 Shortage {
@@ -530,8 +534,8 @@ impl Actor {
             .filter(|e| e.place == Place::Gpu)
             .fold(0_u64, |sum, e| sum.saturating_add(e.host_held))
     }
-    /// Plans the RAM share of a GPU load beside the models in RAM. Unloading `victims` (the GPU plan's) frees their
-    /// shares; if that is not enough, idle GPU models holding a share are evicted for it too; if busy, loading or
+    /// Plans the RAM share of a GPU load (or, with `host` the whole size and no victims, a load on the CPU) beside
+    /// the models in RAM. Unloading `victims` (the GPU plan's) frees their shares; if that is not enough, idle GPU models holding a share are evicted for it too; if busy, loading or
     /// unloading GPU models hold what is missing, the request waits for them.
     fn plan_beside(&self, request: &Instance, host: u64, victims: &[String]) -> (Plan, u64) {
         let mut share = request.clone();
@@ -826,6 +830,8 @@ impl Actor {
                 }
                 Command::Stopped(key, result) => {
                     if let Some(entry) = self.entries.get_mut(&key) {
+                        // A model charged with its whole size on the CPU shows its plain size again.
+                        entry.model.instance.bytes = entry.model.default_spec.bytes;
                         entry.model.instance.state = if result.is_ok() {
                             State::Unloaded
                         } else {
@@ -866,6 +872,22 @@ impl Actor {
                             .entries
                             .iter()
                             .map(|(key, e)| (key.clone(), e.place))
+                            .collect(),
+                        hosts: self
+                            .entries
+                            .iter()
+                            .map(|(key, e)| {
+                                let held = if e.place == Place::Gpu
+                                    && matches!(
+                                        e.model.instance.state,
+                                        State::Loaded | State::Loading | State::Unloading
+                                    ) {
+                                    e.host_held
+                                } else {
+                                    0
+                                };
+                                (key.clone(), e.model.host_bytes, held)
+                            })
                             .collect(),
                         ram_used: self
                             .entries
