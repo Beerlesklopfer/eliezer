@@ -188,16 +188,34 @@ pub fn strict_alternation(messages: &[Json]) -> Vec<Json> {
 /// Hugging Face transformers knows `{% generation %}` … `{% endgeneration %}`, which only marks the assistant's
 /// tokens for training masks and renders its body unchanged in a scope of its own (Qwen4 uses it); minijinja does not
 /// know the statement. It becomes `{% with %}` … `{% endwith %}`, which renders the same, keeps a `{% set %}` inside
-/// from leaking out, and keeps the whitespace control (`{%-`, `-%}`, `{%+`, `+%}`) of the original tags. The rewrite is
-/// lexical: a tag spelled out inside a string literal or a `{% raw %}` block is rewritten too, which no known template
-/// does.
+/// from leaking out, and keeps the whitespace control (`{%-`, `-%}`, `{%+`, `+%}`) of the original tags. Comments
+/// (`{# #}`) and expressions (`{{ }}`) are skipped whole. Otherwise the rewrite is lexical: a tag spelled out inside a
+/// string literal of a statement or in a `{% raw %}` block is rewritten too, which no known template does.
 fn without_generation_tags(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
-    while let Some(start) = rest.find("{%") {
+    while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         let tag = &rest[start..];
-        let Some(end) = tag.find("%}") else {
+        // Comments and expressions are copied whole, so that a `{%` written inside them is no tag.
+        let skipped = [("{#", "#}"), ("{{", "}}")]
+            .into_iter()
+            .find(|(open, _)| tag.starts_with(open));
+        if let Some((_, close)) = skipped {
+            let end = tag[2..]
+                .find(close)
+                .map_or(tag.len(), |e| e + 2 + close.len());
+            out.push_str(&tag[..end]);
+            rest = &tag[end..];
+            continue;
+        }
+        if !tag.starts_with("{%") {
+            out.push('{');
+            rest = &tag[1..];
+            continue;
+        }
+        // Searched after the opening, so that `{%}` does not close itself.
+        let Some(end) = tag[2..].find("%}").map(|e| e + 2) else {
             out.push_str(tag);
             return out;
         };
