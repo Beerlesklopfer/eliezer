@@ -1194,24 +1194,24 @@ async fn complete(app: App, mut body: Value, anth: bool, completion: bool) -> Re
     } else {
         let limit = std::time::Duration::from_secs(stall_secs);
         tokio::pin!(admitted);
+        // Each wait ends one limit after the model's last progress, not one limit after the previous check.
+        let mut wait = limit;
         loop {
-            match tokio::time::timeout(limit, &mut admitted).await {
+            match tokio::time::timeout(wait, &mut admitted).await {
                 Ok(result) => break result,
-                Err(_)
-                    if app
-                        .backend
-                        .since_progress(&lease.running)
-                        .is_some_and(|since| since < limit) => {}
-                Err(_) => {
-                    tracing::warn!(
-                        event = "stalled",
-                        model = %spec.model,
-                        stall_secs,
-                        "The model admitted no request and made no progress within the stall timeout; the request \
-                         was ended"
-                    );
-                    return error(Error::Stalled(stall_secs), anth);
-                }
+                Err(_) => match app.backend.since_progress(&lease.running) {
+                    Some(since) if since < limit => wait = limit - since,
+                    _ => {
+                        tracing::warn!(
+                            event = "stalled",
+                            model = %spec.model,
+                            stall_secs,
+                            "The model admitted no request and made no progress within the stall timeout; the request \
+                             was ended"
+                        );
+                        return error(Error::Stalled(stall_secs), anth);
+                    }
+                },
             }
         }
     };

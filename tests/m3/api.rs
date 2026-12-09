@@ -363,6 +363,24 @@ async fn waiting_for_a_slot_of_a_model_that_makes_no_progress_is_a_stall() {
     s.shutdown().await;
 }
 #[tokio::test(start_paused = true)]
+async fn waiting_for_a_slot_of_a_backend_without_progress_reports_is_a_stall() {
+    // A backend that cannot say when it last made progress gets the plain limit.
+    let fake = FakeConfig {
+        admit_gate: Some(Arc::new(tokio::sync::Semaphore::new(0))),
+        ..Default::default()
+    };
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
+    let (status, body) = call(
+        app,
+        "/v1/chat/completions",
+        Some(json!({"model":"a","messages":[],"max_tokens":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(body["error"]["type"], "stalled", "{body}");
+    s.shutdown().await;
+}
+#[tokio::test(start_paused = true)]
 async fn progress_keeps_a_long_generation_from_being_stalled() {
     // Every chunk comes 0.6 s after the last; the work takes 3 s in all, three times the stall timeout.
     let mut chunks = vec![Chunk::Progress; 3];
