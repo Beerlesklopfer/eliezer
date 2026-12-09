@@ -438,6 +438,7 @@ fn prompting(model: &LlamaModel, key: &str) -> Option<Prompting> {
         &token_text(model, vocab.bos()),
         &token_text(model, vocab.eos()),
     )
+    .and_then(|template| template.check().map(|()| template))
     .map_err(|error| tracing::error!(model = %key, %error, "The chat template of the model cannot be used"))
     .ok()?;
     Some(Prompting {

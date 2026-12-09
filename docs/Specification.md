@@ -394,10 +394,14 @@ if a request is currently running, it is awaited (up to `request_timeout_secs`),
 - `POST /api/v1/models/estimate`, body as for load (`model`, optional `context_length`, `parallel`,
   `device`) → the memory Eliezer calculates: `{"model", "context_length", "parallel", "device",
   "estimate": {"total_bytes", "basis": "calculated|configured|measured", "weights_bytes",  // the whole figure for configured|measured
-  "kv_cache_bytes", "overhead_bytes", "vision_bytes"}, "pools": {"gpu": {"budget_bytes", "free_bytes",
-  "free_after_eviction_bytes", "fits_budget", "fits_now", "fits_after_eviction", "max_context_length"},
-  "cpu": {…}}}`. The `cpu` pool appears only with a RAM budget. `max_context_length` is the largest
-  context that fits the pool's budget (null when none does). Clients such as MultiGPT use this instead of
+  "kv_cache_bytes", "overhead_bytes", "vision_bytes", "host_bytes"}, "pools": {"gpu": {"budget_bytes", "free_bytes",
+  "free_after_eviction_bytes", "needed_bytes", "fits_budget", "fits_now", "fits_after_eviction",
+  "max_context_length"}, "cpu": {…}}}`. The `cpu` pool appears only with a RAM budget. `host_bytes` is the system
+  memory the model needs beside its GPU share (section 6); `needed_bytes` is `total_bytes` on the GPU and
+  `total_bytes + host_bytes` on the CPU. The CPU pool counts the RAM other GPU models hold beside the GPU (as fixed
+  while they are pinned, busy or in transition), and on the GPU the `fits_*` flags also require the share to fit the
+  RAM pool's figures. `max_context_length` is the largest context that fits the pool's budget (on the CPU less the
+  share; null when none does). Clients such as MultiGPT use this instead of
   estimating from the file size; the calculation uses the `arch` of the model (section 6).
 - `GET /api/v1/hub/search`, `GET /api/v1/hub/models/{org}/{repo}`: search of Hugging Face for model candidates (section 9.1).
 - `GET /healthz` → 200 `ok` (without authentication).
@@ -628,8 +632,10 @@ KV    = 2 × layers × KV heads × head dimension × 2 bytes (f16) × context
   `[cpu] ram_budget_gb`: idle CPU models, the GPU models the GPU plan evicts and, if needed, further idle GPU models
   holding a share are evicted for it; if busy, loading or unloading models hold what is missing, the load waits; a
   model whose share cannot fit is refused (with the RAM named as the short pool) rather than placed on the CPU. On the
-  CPU the model is charged with its GPU share plus that share, i.e. its files plus KV cache and buffers. A changed share
-  applies from the next load. Without a RAM budget the share is not checked.
+  CPU the model is charged with its GPU share plus that share, i.e. its files plus KV cache and buffers at the default
+  context (`vram_gb` does not grow with the requested context); idle GPU models holding a share are evicted for that
+  too, and busy ones waited for. A changed share applies from the next load. Without a RAM budget the share is not
+  checked. The estimate endpoint (section 5.3) reports the share and charges it the same way.
 - When a model starts, its share of system memory (all of it on the CPU) plus 2 GB headroom is compared with the
   kernel's `MemAvailable` minus the system memory the other loaded models need (their pages count as available to the
   kernel); if it does not fit, the log warns (`event="ram_short"`). The model still loads:

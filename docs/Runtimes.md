@@ -383,6 +383,8 @@ unit values without a detail field, and a program message could leak internals.
 
 ## llama.cpp v1.1.1 through llama-cpp-rs pull request 1207 (read and built 2026-12-09)
 
+- The commit is mirrored on the branch `pin/llama-cpp-1.1.1-b48b08f` of Beerlesklopfer/llama-cpp-rs, which the
+  dependency points at: a rebase of the pull request's branch in the contributor's fork would make it unreachable.
 - llama-cpp-2 / llama-cpp-sys-2 0.1.162 at commit `b48b08f` of the pull request's branch carry llama.cpp v1.1.1
   (`1579b025`, 4 December). `src/llama-vocab.cpp` maps the pre-tokenizer `qwen4` to `LLAMA_VOCAB_PRE_TYPE_QWEN35` with
   `ignore_merges`. Eliezer's code compiles unchanged against the wrapper.
@@ -394,6 +396,10 @@ unit values without a detail field, and a program message could leak internals.
   `ggml-hip`. llama.cpp #32930 (30b90018, "Use the MMA FA kernel for maskless attention on RDNA") removed the
   `ncols2 == 1` guard under `AMD_WMMA_AVAILABLE`; reverting it makes both compile. `GGML_CUDA_FA=OFF` builds; llama.cpp
   then logs "Flash Attention not supported, set to disabled". Reported as llama.cpp issue #34167 (2026-12-09).
+- Open: without flash attention llama.cpp computes the attention scores as a full matrix per micro-batch, about
+  context × `n_ubatch` × query heads × 4 bytes of compute buffer (estimated about 2 GB at 32k context with 32 heads,
+  not measured). The calculated estimate keeps its flat 0.5 GB of buffers, and `arch` does not carry the number of
+  query heads; until the buffer is measured on the card, models with a long context should get a measured `vram_gb`.
 - llama.cpp logs through the tracing target `llama-cpp-2` once `send_logs_to_tracing` is called; the service keeps WARN
   and above for that target.
 - Qwen4's chat template (`models/templates/Qwen4-35B-A3B.jinja` in llama.cpp; the template in the unsloth GGUF failed at the

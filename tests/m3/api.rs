@@ -19,13 +19,26 @@ impl Clock for TestClock {
     }
 }
 fn app(fake: FakeConfig, keys: Vec<String>) -> (Router, Supervisor) {
-    app_with(fake, keys, "")
+    app_with(fake, keys, "", 0, 0)
 }
-/// Like [`app`], with extra lines for the `[server]` table.
-fn app_with(fake: FakeConfig, keys: Vec<String>, server: &str) -> (Router, Supervisor) {
+/// Like [`app`]: `server`, extra lines for the `[server]` table; `ram_gb`, a RAM budget (with 1 GB reserve), 0 for
+/// none; `host`, model a's share beside the GPU in bytes.
+fn app_with(
+    fake: FakeConfig,
+    keys: Vec<String>,
+    server: &str,
+    ram_gb: u32,
+    host: u64,
+) -> (Router, Supervisor) {
+    let cpu = if ram_gb > 0 {
+        format!("[cpu]\nram_budget_gb={ram_gb}.0\nreserve_gb=1.0\n")
+    } else {
+        String::new()
+    };
     let config = Arc::new(
         Config::parse(&format!(
             r#"
+{cpu}
 [server]
 listen="127.0.0.1:1234"
 {server}
@@ -80,13 +93,13 @@ arch={{layers=2,kv_heads=2,head_dim=64}}
                 device: eliezer_core::config::DevicePolicy::Auto,
             },
             max_context: m.max_context,
-            host_bytes: 0,
+            host_bytes: host,
         }],
         backend.clone(),
         Arc::new(TestClock),
         Settings {
             budget: 7_000_000_000,
-            ram_budget: 0,
+            ram_budget: u64::from(ram_gb.saturating_sub(1)) * 1_000_000_000,
             idle_ms: 1000,
             wait_ms: 100,
             queue_max: 4,
@@ -264,7 +277,7 @@ async fn a_generation_without_output_is_ended_after_the_stall_timeout() {
         ..Default::default()
     };
     let abandoned = fake.abandoned.clone();
-    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1");
+    let (app, s) = app_with(fake, vec![], "stall_timeout_secs=1", 0, 0);
     for (path, kind) in [
         ("/v1/chat/completions", "stalled"),
         ("/v1/messages", "timeout_error"),
@@ -324,6 +337,8 @@ async fn progress_keeps_a_long_generation_from_being_stalled() {
         },
         vec![],
         "stall_timeout_secs=1",
+        0,
+        0,
     );
     let (status, body) = call(
         app,
@@ -381,6 +396,37 @@ async fn estimate_reports_the_calculated_memory_with_its_parts() {
     s.shutdown().await;
 }
 
+#[tokio::test]
+async fn estimate_charges_the_ram_share_beside_the_gpu() {
+    let estimate = |app: Router| async move {
+        call(
+            app,
+            "/api/v1/models/estimate",
+            Some(json!({"model":"a","context_length":4096})),
+        )
+        .await
+        .1
+    };
+    // 2 GB beside the GPU, 9 GB of RAM: on the CPU it needs its size plus the share.
+    let (app, s) = app_with(Default::default(), vec![], "", 10, 2_000_000_000);
+    let body = estimate(app.clone()).await;
+    let total = body["estimate"]["total_bytes"].as_u64().unwrap();
+    assert_eq!(body["estimate"]["host_bytes"], 2_000_000_000_u64);
+    assert_eq!(body["pools"]["gpu"]["needed_bytes"], total);
+    assert_eq!(body["pools"]["gpu"]["fits_now"], true);
+    let cpu = &body["pools"]["cpu"];
+    assert_eq!(cpu["budget_bytes"], 9_000_000_000_u64);
+    assert_eq!(cpu["needed_bytes"], total + 2_000_000_000);
+    assert_eq!(cpu["fits_now"], true);
+    s.shutdown().await;
+    // A share larger than the RAM budget does not fit on the GPU either, although the GPU has room.
+    let (app, s) = app_with(Default::default(), vec![], "", 10, 10_000_000_000);
+    let body = estimate(app).await;
+    assert_eq!(body["pools"]["gpu"]["fits_budget"], false);
+    assert_eq!(body["pools"]["gpu"]["fits_now"], false);
+    assert_eq!(body["pools"]["cpu"]["fits_budget"], false);
+    s.shutdown().await;
+}
 #[tokio::test]
 async fn images_are_refused_for_models_that_cannot_read_them() {
     let (app, s) = app(Default::default(), vec![]);

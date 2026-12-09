@@ -189,8 +189,10 @@ pub fn strict_alternation(messages: &[Json]) -> Vec<Json> {
 /// tokens for training masks and renders its body unchanged in a scope of its own (Qwen4 uses it); minijinja does not
 /// know the statement. It becomes `{% with %}` … `{% endwith %}`, which renders the same, keeps a `{% set %}` inside
 /// from leaking out, and keeps the whitespace control (`{%-`, `-%}`, `{%+`, `+%}`) of the original tags. Comments
-/// (`{# #}`) and expressions (`{{ }}`) are skipped whole. Otherwise the rewrite is lexical: a tag spelled out inside a
-/// string literal of a statement or in a `{% raw %}` block is rewritten too, which no known template does.
+/// (`{# #}`) and expressions (`{{ }}`) are skipped whole. Otherwise the rewrite is lexical, without reading string
+/// literals: a tag spelled out inside a string literal of a statement or in a `{% raw %}` block is rewritten too, an
+/// expression ends at the first `}}` even inside a string or a nested dict (`{{ '}}{% generation %}' }}` rewrites the
+/// tag in the string), and a `%}` inside a string ends its statement early. No known template does any of this.
 fn without_generation_tags(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
@@ -283,6 +285,20 @@ impl ChatTemplate {
             eos_token: eos_token.to_string(),
             uses_tools: source.contains("tools"),
         })
+    }
+
+    /// Renders a one-line user turn, as the load does to tell a template that compiles but cannot render any
+    /// conversation (an unknown filter, a `raise_exception` reached on every path) from a usable one.
+    pub fn check(&self) -> Result<(), TemplateError> {
+        let messages = [serde_json::json!({"role": "user", "content": "Hello"})];
+        self.render_lenient(&RenderOptions {
+            messages: &messages,
+            tools: None,
+            add_generation_prompt: true,
+            enable_thinking: None,
+            reasoning_effort: None,
+        })
+        .map(|_| ())
     }
 
     /// Whether the template source refers to `tools` and can therefore render tool definitions.
