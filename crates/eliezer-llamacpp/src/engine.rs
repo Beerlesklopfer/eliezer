@@ -61,17 +61,6 @@ pub(crate) struct Setup {
     pub cpu_moe_layers: Option<u32>,
 }
 
-/// The expert tensors of a mixture-of-experts layer, as llama.cpp's `LLM_FFN_EXPS_REGEX` names them.
-const FFN_EXPS_REGEX: &str = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps";
-
-/// One tensor pattern per layer whose expert weights stay in system memory: the first `layers`
-/// layers, as `--n-cpu-moe` does it.
-fn cpu_moe_patterns(layers: u32) -> Vec<std::ffi::CString> {
-    (0..layers)
-        .filter_map(|i| std::ffi::CString::new(format!(r"blk\.{i}{FFN_EXPS_REGEX}")).ok())
-        .collect()
-}
-
 pub(crate) struct Job {
     pub body: Value,
     pub reasoning: Option<String>,
@@ -160,7 +149,7 @@ fn worker(
     let started = std::time::Instant::now();
     // The params keep pointers to the patterns, so the patterns live as long as the params.
     let moe_patterns = match setup.cpu_moe_layers {
-        Some(layers) if setup.gpu_layers > 0 => cpu_moe_patterns(layers),
+        Some(layers) if setup.gpu_layers > 0 => crate::moe::cpu_moe_patterns(layers),
         _ => Vec::new(),
     };
     let mut params =
@@ -347,7 +336,7 @@ fn embed(
         total += tokens.len() as u64;
         let mut batch = LlamaBatch::new(tokens.len(), 1);
         batch
-            .add_sequence(&tokens, 0, false)
+            .add_sequence(&tokens, 0, true)
             .map_err(|_| BackendError::InvalidRequest)?;
         context.clear_kv_cache();
         context
@@ -416,11 +405,6 @@ struct Slot {
     /// Tokens whose keys and values are in the cache for this slot (for prefix reuse).
     cached: Vec<LlamaToken>,
     seq: Option<Sequence>,
-}
-
-/// Whether the request offers tools the model may call.
-fn offers_tools(body: &Value) -> bool {
-    body["tool_choice"] != "none" && body["tools"].as_array().is_some_and(|t| !t.is_empty())
 }
 
 struct Prompting {
@@ -802,7 +786,7 @@ fn admit(
         tx: job.tx,
         sampler,
         parser: OutputParser::new(prompting.format, prefilled)
-            .with_bare_function_calls(offers_tools(&job.body)),
+            .with_bare_function_calls(crate::output::offered_tool_names(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),
@@ -897,7 +881,7 @@ fn admit_with_images(
         tx: job.tx,
         sampler,
         parser: OutputParser::new(prompting.format, prefilled)
-            .with_bare_function_calls(offers_tools(&job.body)),
+            .with_bare_function_calls(crate::output::offered_tool_names(&job.body)),
         format: prompting.format,
         stops: stop_sequences(&job.body),
         held: String::new(),
@@ -1084,22 +1068,4 @@ fn finish(mut seq: Sequence) {
             output_tokens,
         },
     );
-}
-
-#[cfg(test)]
-mod moe_tests {
-    use super::cpu_moe_patterns;
-
-    #[test]
-    fn expert_patterns_name_the_first_layers_like_n_cpu_moe() {
-        let patterns = cpu_moe_patterns(2);
-        let text: Vec<_> = patterns.iter().map(|p| p.to_str().unwrap()).collect();
-        assert_eq!(
-            text,
-            [
-                r"blk\.0\.ffn_(up|down|gate|gate_up)_(ch|)exps",
-                r"blk\.1\.ffn_(up|down|gate|gate_up)_(ch|)exps",
-            ]
-        );
-    }
 }

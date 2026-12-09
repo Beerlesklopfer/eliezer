@@ -239,27 +239,99 @@ fn qwen_tool_call_without_text_and_saw_tool_call() {
     assert!(!feed(Format::QwenXml, false, &["no call"]).1);
 }
 
+/// Feeds `input` whole and character by character to a Qwen parser that accepts bare calls to `tools`.
+fn bare(input: &str, tools: &[&str]) -> Vec<Vec<Chunk>> {
+    [vec![input], chars(input)]
+        .into_iter()
+        .map(|pieces| {
+            let mut parser = OutputParser::new(Format::QwenXml, false)
+                .with_bare_function_calls(tools.iter().map(|t| t.to_string()).collect());
+            let mut chunks = Vec::new();
+            for piece in &pieces {
+                chunks.extend(parser.push(piece));
+            }
+            chunks.extend(parser.finish());
+            merge(chunks)
+        })
+        .collect()
+}
+
 #[test]
 fn qwen_coder_call_without_the_opening_tool_call_marker() {
-    // Recorded from Qwen3-Coder behind opencode: the call starts at `<function=` and still ends with `</tool_call>`.
-    let input = "Ich lese die Datei.\n\n<function=read>\n<parameter=path>\nnotiz.txt\n</parameter>\n</function>\n</tool_call>";
-    let expected = [
-        text("Ich lese die Datei."),
-        tool(0, "read", "{\"path\":\"notiz.txt\"}"),
+    // Shaped like a recording of Qwen3-Coder behind opencode: the call starts at `<function=` and still ends with
+    // `</tool_call>`.
+    let input = "Reading the file.\n\n<function=read>\n<parameter=path>\nnote.txt\n</parameter>\n</function>\n</tool_call>";
+    let expected = vec![
+        text("Reading the file."),
+        tool(0, "read", "{\"path\":\"note.txt\"}"),
     ];
-    for pieces in [vec![input], chars(input)] {
-        let mut parser = OutputParser::new(Format::QwenXml, false).with_bare_function_calls(true);
-        let mut chunks = Vec::new();
-        for piece in &pieces {
-            chunks.extend(parser.push(piece));
-        }
-        chunks.extend(parser.finish());
-        assert_eq!(merge(chunks), expected);
+    for chunks in bare(input, &["read", "write"]) {
+        assert_eq!(chunks, expected);
     }
     // Without tools in the request the same output stays text.
     let (chunks, saw) = feed(Format::QwenXml, false, &[input]);
     assert!(!saw);
     assert!(matches!(&chunks[..], [Chunk::Text(t)] if t.contains("<function=read>")));
+}
+
+#[test]
+fn a_bare_function_marker_in_prose_stays_text() {
+    // Inside a line, for an unknown tool, or without a closing marker: the answer is kept whole.
+    for input in [
+        "Qwen writes <function=read> to call a tool, and more text follows.",
+        "Example:\n<function=unknown>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>\nThe end.",
+        "The syntax is\n<function=read  but this never closes",
+    ] {
+        for chunks in bare(input, &["read"]) {
+            assert_eq!(chunks, vec![text(input)], "{input}");
+        }
+    }
+}
+
+#[test]
+fn a_bare_call_may_end_at_its_function_close() {
+    let input = "<function=read>\n<parameter=path>\nnote.txt\n</parameter>\n</function>";
+    for chunks in bare(input, &["read"]) {
+        assert_eq!(chunks, vec![tool(0, "read", "{\"path\":\"note.txt\"}")]);
+    }
+    // A bare call whose body cannot be read is returned as text.
+    let input = "<function=read>no parameters here and no end";
+    for chunks in bare(input, &["read"]) {
+        assert_eq!(chunks, vec![text(input)]);
+    }
+}
+
+#[test]
+fn offered_tool_names_follow_tools_and_tool_choice() {
+    use eliezer_llamacpp::output::offered_tool_names;
+    use serde_json::json;
+    let tools = json!([{"type": "function", "function": {"name": "read"}}, {"name": "write"}]);
+    assert_eq!(
+        offered_tool_names(&json!({"tools": tools})),
+        ["read", "write"]
+    );
+    assert_eq!(
+        offered_tool_names(
+            &json!({"tools": tools, "tool_choice": {"type": "function", "function": {"name": "read"}}})
+        ),
+        ["read", "write"]
+    );
+    assert!(offered_tool_names(&json!({"tools": tools, "tool_choice": "none"})).is_empty());
+    assert!(offered_tool_names(&json!({"tools": []})).is_empty());
+    assert!(offered_tool_names(&json!({})).is_empty());
+}
+
+#[test]
+fn expert_patterns_name_the_first_layers_like_n_cpu_moe() {
+    let patterns = eliezer_llamacpp::moe::cpu_moe_patterns(2);
+    let text: Vec<_> = patterns.iter().map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(
+        text,
+        [
+            r"blk\.0\.ffn_(up|down|gate|gate_up)_(ch|)exps",
+            r"blk\.1\.ffn_(up|down|gate|gate_up)_(ch|)exps",
+        ]
+    );
 }
 
 #[test]

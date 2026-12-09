@@ -400,6 +400,9 @@ pub struct SdcppConfig {
     pub library_path: Vec<PathBuf>,
 }
 
+/// The highest `cpu_moe_layers` accepted.
+pub const MAX_CPU_MOE_LAYERS: u32 = 1024;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
@@ -1334,15 +1337,17 @@ impl Config {
                 "A llamacpp model reads images exactly when it has source.projector (set both)",
             )?;
             check_model(
+                // `arch.layers` may count only the attention layers (Qwen4), so the bound is a fixed one: no model
+                // has this many layers, and each layer becomes a tensor pattern llama.cpp matches at load.
                 model.cpu_moe_layers.is_none_or(|n| {
-                    n > 0
+                    (1..=MAX_CPU_MOE_LAYERS).contains(&n)
                         && model.backend == BackendKind::Llamacpp
                         && model.kind == ModelKind::Llm
                         && model.vram_gb.is_some()
                         && model.device != DevicePolicy::Cpu
                 }),
                 "cpu_moe_layers",
-                "Expert offload is for llamacpp language models on the GPU, needs a positive count and vram_gb (the GPU share)",
+                "Expert offload is for llamacpp language models on the GPU, needs a count from 1 to 1024 and vram_gb (the GPU share)",
             )?;
             let generation = matches!(
                 model.kind,

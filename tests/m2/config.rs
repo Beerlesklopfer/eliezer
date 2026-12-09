@@ -345,6 +345,7 @@ fn expert_offload_needs_a_gpu_language_model_with_a_gpu_share() {
     for bad in [
         "size_gb=28.0\ncpu_moe_layers=12\n",
         "vram_gb=20.0\ncpu_moe_layers=0\n",
+        "vram_gb=20.0\ncpu_moe_layers=4000000000\n",
         "vram_gb=20.0\ncpu_moe_layers=12\ndevice=\"cpu\"\n",
     ] {
         let error = Config::parse(&format!("{base}{bad}"))
