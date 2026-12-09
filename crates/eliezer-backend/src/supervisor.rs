@@ -498,6 +498,8 @@ impl Actor {
                 && now.saturating_sub(entry.failed_ms) >= self.settings.retry_ms
             {
                 entry.model.instance.state = State::Unloaded;
+                // After a failed start or a crash on the CPU it shows its plain size again, as after an unload.
+                entry.model.instance.bytes = entry.model.default_spec.bytes;
             }
         }
         for key in idle_candidates(&self.snapshot(), now, self.settings.idle_ms) {
