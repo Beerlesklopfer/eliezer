@@ -193,6 +193,18 @@ fn worker(
             }
         },
     };
+    // A chat model whose template cannot be used fails its load instead of reporting ready and ending.
+    let prompting = if setup.embedding {
+        None
+    } else {
+        match prompting(&model) {
+            Some(prompting) => Some(prompting),
+            None => {
+                let _ = ready.send(Err(BackendError::Unavailable));
+                return;
+            }
+        }
+    };
     tracing::info!(
         event = "model_loaded",
         model = %setup.key,
@@ -202,10 +214,16 @@ fn worker(
         "Model loaded"
     );
     let _ = ready.send(Ok(()));
-    if setup.embedding {
-        embed_loop(&model, &mut context, commands);
-    } else {
-        chat_loop(&model, &mut context, vision.as_mut(), setup, commands);
+    match prompting {
+        None => embed_loop(&model, &mut context, commands),
+        Some(prompting) => chat_loop(
+            &model,
+            &mut context,
+            vision.as_mut(),
+            &prompting,
+            setup,
+            commands,
+        ),
     }
     // The projector and the context must go before the model; all release their GPU memory here.
     drop(vision);
@@ -443,12 +461,10 @@ fn chat_loop(
     model: &LlamaModel,
     context: &mut LlamaContext<'_>,
     mut vision: Option<&mut MtmdContext>,
+    prompting: &Prompting,
     setup: &Setup,
     commands: &std_mpsc::Receiver<Cmd>,
 ) {
-    let Some(prompting) = prompting(model) else {
-        return;
-    };
     let parallel = setup.parallel.max(1) as usize;
     let limit = (setup.context as usize / parallel).max(1);
     let mut slots: Vec<Slot> = (0..parallel).map(|_| Slot::default()).collect();
@@ -490,7 +506,7 @@ fn chat_loop(
                 model,
                 context,
                 vision.as_deref_mut(),
-                &prompting,
+                prompting,
                 limit,
                 &mut slots,
                 job,
