@@ -104,11 +104,11 @@ fn llama_backend() -> Result<&'static LlamaBackend, BackendError> {
     }
     let _guard = INIT.lock().unwrap_or_else(|p| p.into_inner());
     if BACKEND.get().is_none() {
-        let mut backend = LlamaBackend::init().map_err(|error| {
+        let backend = LlamaBackend::init().map_err(|error| {
             tracing::error!(%error, "llama.cpp backend cannot be initialised");
             BackendError::Unavailable
         })?;
-        backend.void_logs();
+        llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
         if !backend.supports_gpu_offload() {
             tracing::warn!("This llama.cpp build has no GPU offload; models run on the CPU");
         }
