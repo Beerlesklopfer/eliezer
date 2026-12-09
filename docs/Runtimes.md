@@ -371,3 +371,9 @@ unit values without a detail field, and a program message could leak internals.
   must outlive the params. Its own `add_cpu_moe_override` lacks `gate_up`, so Eliezer builds the patterns itself.
 - Qwen3-Coder may omit the opening `<tool_call>`; `common/parsers/qwen3-coder.cpp` accepts `<function=NAME>` for a known
   tool name as the start of a call.
+- `llama_cpp_2::send_logs_to_tracing` installs a C log callback. The crate maps `GGML_LOG_LEVEL_NONE` to
+  `unreachable!()`, which would abort the process inside the callback; a continuation line (`CONT`) before any other
+  line of a module would read that level. No `NONE` or leading `CONT` call site was found in the vendored sources (the
+  progress dots follow an INFO line), so the risk is accepted and noted here.
+- With embeddings on, llama.cpp marks every input token as an output and warns once per batch if the caller did not
+  ("embeddings required but some input tokens were not marked as outputs"); Eliezer marks them itself.

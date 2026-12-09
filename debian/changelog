@@ -10,7 +10,12 @@ eliezer (0.6.0) UNRELEASED; urgency=low
     files instead of its GPU share. A Qwen4 placed on the CPU had been charged 21 GB and drove the machine into the OOM
     killer. Whisper tests take their ports from below the range for outgoing connections (a CI run failed on one).
   * Accept a Qwen tool call that starts with `<function=` without the opening `<tool_call>`: Qwen3-Coder writes it so
-    behind opencode's long system prompt, and the call reached the client as text. Only for requests that offer tools.
+    behind opencode's long system prompt, and the call reached the client as text. Only for requests that offer tools,
+    only at the start of the answer or of a line and only for an offered tool name; such a call may end at
+    `</function>`, and one that cannot be read comes back as text instead of being dropped.
+  * Log llama.cpp's warnings and errors (they were voided): a model it refused showed only "null result from llama
+    cpp". Embedding inputs mark all tokens as outputs, so llama.cpp no longer warns once per input. `cpu_moe_layers`
+    is limited to 1024.
   * Bundle only the GPU kernel files of the target architecture (`AMDGPU_TARGETS`, the installed card by default; `BUNDLE_ALL_ARCHS=1`
     keeps all): the ROCm package is 1.05 GB (1.76 GB unpacked) instead of 2.99 GB (6.8 GB) for `gfx1100`, so it installs on a root
     file system with a few GB free. Bundle `whisper-server` (built statically, license text included) and take the model families of

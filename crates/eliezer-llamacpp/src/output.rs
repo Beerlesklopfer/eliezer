@@ -76,6 +76,34 @@ enum Skip {
     All,
 }
 
+/// What a bare `<function=` in answer text is.
+enum Bare {
+    Call,
+    Text,
+    /// The tool name is not complete yet.
+    Wait,
+}
+
+/// Longer than any tool name; a `<function=` followed by this much text without `>` is text.
+const MAX_TOOL_NAME: usize = 128;
+
+/// The names of the tools a chat request offers; empty when it offers none or forbids calls (`tool_choice: "none"`).
+pub fn offered_tool_names(body: &Value) -> Vec<String> {
+    if body["tool_choice"] == "none" {
+        return Vec::new();
+    }
+    body["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str().or(t["name"].as_str()))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Marker {
     OpenThink,
@@ -95,8 +123,12 @@ pub struct OutputParser {
     buf: String,
     skip: Skip,
     tool_count: usize,
-    /// The request offered tools, so a bare `<function=` starts a Qwen tool call.
-    bare_function: bool,
+    /// Names of the tools the request offers; a bare `<function=NAME>` for one of them starts a Qwen tool call.
+    bare_tools: Vec<String>,
+    /// The current tool call started with a bare `<function=`.
+    bare_call: bool,
+    /// The answer text emitted so far ends a line (or there is none yet).
+    line_start: bool,
 }
 
 impl OutputParser {
@@ -115,14 +147,17 @@ impl OutputParser {
             buf: String::new(),
             skip: Skip::None,
             tool_count: 0,
-            bare_function: false,
+            bare_tools: Vec::new(),
+            bare_call: false,
+            line_start: true,
         }
     }
 
-    /// Accepts a Qwen tool call that starts with `<function=` and lacks the `<tool_call>` before it;
-    /// only for requests that offer tools, so that text about the syntax stays text otherwise.
-    pub fn with_bare_function_calls(mut self, on: bool) -> Self {
-        self.bare_function = on;
+    /// Accepts a Qwen tool call that starts with `<function=NAME>` and lacks the `<tool_call>` before it, for the
+    /// offered tool names (see [`offered_tool_names`]): only at the start of the answer or of a line and only for a
+    /// known name, so that text about the syntax stays text. Without names it is off.
+    pub fn with_bare_function_calls(mut self, tools: Vec<String>) -> Self {
+        self.bare_tools = tools;
         self
     }
 
@@ -155,7 +190,7 @@ impl OutputParser {
         match self.format {
             Format::Plain | Format::Harmony => &[],
             Format::Think => &[("<think>", Marker::OpenThink)],
-            Format::QwenXml if self.bare_function => &[
+            Format::QwenXml if !self.bare_tools.is_empty() => &[
                 ("<think>", Marker::OpenThink),
                 ("<tool_call>", Marker::OpenTool),
                 ("<function=", Marker::OpenBareTool),
@@ -233,12 +268,24 @@ impl OutputParser {
         let trim_before_tool = self.format == Format::QwenXml;
         if let Some((pos, len, marker)) = find_marker(&self.buf, markers.iter().map(|m| (m.0, m.1)))
         {
+            if marker == Marker::OpenBareTool {
+                match self.bare_call_at(pos, len, last) {
+                    Bare::Wait => return false,
+                    Bare::Text => {
+                        let text: String = self.buf.drain(..pos + len).collect();
+                        self.emit_text(out, &text);
+                        return true;
+                    }
+                    Bare::Call => {}
+                }
+            }
             let mut before = &self.buf[..pos];
             let opens_tool = matches!(marker, Marker::OpenTool | Marker::OpenBareTool);
             if trim_before_tool && opens_tool {
                 before = before.trim_end_matches('\n');
             }
-            emit(out, Kind::Text, before);
+            let before = before.to_string();
+            self.emit_text(out, &before);
             let keep_marker = marker == Marker::OpenBareTool;
             self.buf.drain(..if keep_marker { pos } else { pos + len });
             match marker {
@@ -246,7 +293,10 @@ impl OutputParser {
                     self.state = State::Thinking;
                     self.skip = Skip::One;
                 }
-                Marker::OpenTool | Marker::OpenBareTool => self.state = State::Tool,
+                Marker::OpenTool | Marker::OpenBareTool => {
+                    self.state = State::Tool;
+                    self.bare_call = keep_marker;
+                }
                 Marker::Drop => {}
             }
             return true;
@@ -260,9 +310,37 @@ impl OutputParser {
         if trim_before_tool && !last {
             cut = self.buf[..cut].trim_end_matches('\n').len();
         }
-        emit(out, Kind::Text, &self.buf[..cut]);
-        self.buf.drain(..cut);
+        let text: String = self.buf.drain(..cut).collect();
+        self.emit_text(out, &text);
         false
+    }
+
+    fn emit_text(&mut self, out: &mut Vec<Chunk>, text: &str) {
+        if !text.is_empty() {
+            self.line_start = text.ends_with('\n');
+        }
+        emit(out, Kind::Text, text);
+    }
+
+    /// Whether the bare `<function=` at `pos` starts a tool call: at the start of the answer or of a line, and naming
+    /// an offered tool. The name may still be on its way.
+    fn bare_call_at(&self, pos: usize, len: usize, last: bool) -> Bare {
+        let at_line_start = if pos == 0 {
+            self.line_start
+        } else {
+            self.buf[..pos].ends_with('\n')
+        };
+        if !at_line_start {
+            return Bare::Text;
+        }
+        let after = &self.buf[pos + len..];
+        match after.find('>') {
+            Some(end) if self.bare_tools.iter().any(|t| t == after[..end].trim()) => Bare::Call,
+            Some(_) => Bare::Text,
+            // A tool name is short; a long run without `>` is text.
+            None if !last && after.len() < MAX_TOOL_NAME => Bare::Wait,
+            None => Bare::Text,
+        }
     }
 
     fn step_thinking(&mut self, out: &mut Vec<Chunk>, last: bool) -> bool {
@@ -307,16 +385,46 @@ impl OutputParser {
             };
             match parsed {
                 Some((name, arguments)) => self.emit_tool(out, name, arguments),
+                // A bare call that is no call after all was text.
+                None if self.bare_call => {
+                    let text = format!("{body}{close}");
+                    self.emit_text(out, &text);
+                }
                 None => tracing::warn!("Tool call with unreadable body dropped"),
             }
-            self.state = State::Text;
+            self.leave_tool();
             return true;
         }
         if last {
+            if self.bare_call {
+                // Qwen3-Coder may end a bare call at `</function>` without `</tool_call>`.
+                let end = self
+                    .buf
+                    .find("</function>")
+                    .map(|at| at + "</function>".len());
+                let parsed = end.and_then(|end| parse_qwen_call(&self.buf[..end]));
+                let rest: String = match (parsed, end) {
+                    (Some((name, arguments)), Some(end)) => {
+                        self.emit_tool(out, name, arguments);
+                        self.buf.drain(..end);
+                        std::mem::take(&mut self.buf)
+                    }
+                    _ => std::mem::take(&mut self.buf),
+                };
+                self.emit_text(out, rest.trim_start_matches('\n'));
+                self.leave_tool();
+                return false;
+            }
             tracing::warn!("Unterminated tool call dropped at the end of the output");
             self.buf.clear();
         }
         false
+    }
+
+    fn leave_tool(&mut self) {
+        self.state = State::Text;
+        self.bare_call = false;
+        self.line_start = true;
     }
 
     fn emit_tool(&mut self, out: &mut Vec<Chunk>, name: String, arguments: String) {
