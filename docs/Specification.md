@@ -620,11 +620,16 @@ KV    = 2 × layers × KV heads × head dimension × 2 bytes (f16) × context
   layers of a mixture-of-experts model stay in system memory and the rest goes to the GPU (llama.cpp
   `--n-cpu-moe`). `vram_gb` is required and gives the GPU share. Not allowed with `device = "cpu"`.
 - **System memory beside the GPU:** a llamacpp model with a configured `vram_gb` that uses expert offload or is split
-  into several files (`name-00001-of-0000N.gguf`; later parts such as Qwen4's n-gram table are read from RAM) needs the
-  size of all its files minus `vram_gb` in system memory as well. The service reads the file sizes at start. On the
-  GPU that share counts against `[cpu] ram_budget_gb` (idle CPU models are evicted for it, and a model whose share does
-  not fit is refused rather than placed on the CPU); on the CPU the model is charged with its GPU share plus that share,
-  i.e. its whole size. Without a RAM budget the share is not checked.
+  into several files (`name-00001-of-0000N.gguf`; later parts such as Qwen4's n-gram table are read from RAM) needs
+  memory beside its GPU share: all its files minus the weights on the GPU. `vram_gb` covers the KV cache and the
+  buffers as well; with `arch` known, these (KV cache at the default context, 0.5 GB of buffers) are taken off to leave
+  the weights. `ram_gb` (decimal GB, llamacpp language models with `vram_gb`) gives a measured share instead. The
+  service reads the file sizes at start and warns about a missing part. On the GPU that share counts against
+  `[cpu] ram_budget_gb`: idle CPU models, the GPU models the GPU plan evicts and, if needed, further idle GPU models
+  holding a share are evicted for it; if busy, loading or unloading models hold what is missing, the load waits; a
+  model whose share cannot fit is refused (with the RAM named as the short pool) rather than placed on the CPU. On the
+  CPU the model is charged with its GPU share plus that share, i.e. its files plus KV cache and buffers. A changed share
+  applies from the next load. Without a RAM budget the share is not checked.
 - When a model starts, its share of system memory (all of it on the CPU) plus 2 GB headroom is compared with the
   kernel's `MemAvailable` minus the system memory the other loaded models need (their pages count as available to the
   kernel); if it does not fit, the log warns (`event="ram_short"`). The model still loads:

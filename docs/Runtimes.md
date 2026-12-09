@@ -374,7 +374,10 @@ unit values without a detail field, and a program message could leak internals.
 - `llama_cpp_2::send_logs_to_tracing` installs a C log callback. The crate maps `GGML_LOG_LEVEL_NONE` to
   `unreachable!()`, which would abort the process inside the callback; a continuation line (`CONT`) before any other
   line of a module would read that level. No `NONE` or leading `CONT` call site was found in the vendored sources (the
-  progress dots follow an INFO line), so the risk is accepted and noted here.
+  progress dots follow an INFO line), so the risk is accepted and noted here. Check again with every update of
+  llama-cpp-sys-2, and before turning on further backends (`mtmd` for vision, Vulkan), whose log lines were not all
+  read. The crate also splits a message ending in a newline at `len - 1`, which an empty message would underflow;
+  none was found.
 - With embeddings on, llama.cpp marks every input token as an output and warns once per batch if the caller did not
   ("embeddings required but some input tokens were not marked as outputs"); Eliezer marks them itself.
 
