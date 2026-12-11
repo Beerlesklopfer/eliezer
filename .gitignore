@@ -24,3 +24,8 @@
 
 # Local model store
 /models/
+
+# Hugo build output of the website
+docs/webpage/public/
+docs/webpage/resources/_gen/
+docs/webpage/.hugo_build.lock
