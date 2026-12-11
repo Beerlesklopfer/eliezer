@@ -1,6 +1,6 @@
 # Eliezer
 
-**English** · [Deutsch](README.de.md)
+**English** · [Deutsch](README.de.md) · Website: [eliezer.bernau.family](https://eliezer.bernau.family/)
 
 **One GPU, many kinds of models, one service.** Eliezer is a headless model manager for Linux, written in Rust. It serves
 local language, vision, image, music, speech synthesis and speech recognition models behind OpenAI- and Anthropic-compatible

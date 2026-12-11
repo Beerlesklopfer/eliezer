@@ -1,0 +1,58 @@
+{{ define "main" }}
+<main id="content">
+  <section class="hero">
+    <div class="orbit" aria-hidden="true"></div>
+    <div class="wrap hero-grid">
+      <div class="hero-text">
+        <h1>Mission control for one GPU and many&nbsp;models.</h1>
+        <p class="lead">
+          Eliezer is a headless model manager for Linux, written in Rust. It serves local language, vision, image, music,
+          speech synthesis and speech recognition models behind OpenAI- and Anthropic-compatible interfaces – and makes
+          them take turns on a single graphics card.
+        </p>
+        <p class="actions">
+          <a class="button" href="#try">Try it</a>
+          <a class="button quiet-button" href="{{ site.Params.repo }}">Source on GitHub</a>
+        </p>
+      </div>
+
+      {{- /* The characteristic thing: GPU memory treated as a budget. A schematic,
+             not a measurement; the measured figures are in the table below. */}}
+      <figure class="ledger" aria-labelledby="ledger-caption">
+        <figcaption id="ledger-caption">Payload bay: GPU memory as a budget <span>(schematic)</span></figcaption>
+        <div class="ledger-step">
+          <p class="ledger-when"><span class="t">T+0</span> a chat request</p>
+          <div class="card" role="img" aria-label="GPU: chat model loaded, the rest free.">
+            <span class="slot gpu-label">GPU</span>
+            <span class="slot chat" style="--w: 46%">chat model</span>
+            <span class="slot free" style="--w: 54%">free</span>
+          </div>
+          <div class="card cpu" role="img" aria-label="CPU: nothing loaded.">
+            <span class="slot gpu-label">CPU</span>
+            <span class="slot free" style="--w: 100%">idle</span>
+          </div>
+        </div>
+        <div class="ledger-step">
+          <p class="ledger-when"><span class="t">T+1</span> an image request arrives</p>
+          <div class="card" role="img" aria-label="GPU: image model loaded, the rest free.">
+            <span class="slot gpu-label">GPU</span>
+            <span class="slot image" style="--w: 70%">image model</span>
+            <span class="slot free" style="--w: 30%">free</span>
+          </div>
+          <div class="card cpu" role="img" aria-label="CPU: the chat model, moved here, still answering.">
+            <span class="slot gpu-label">CPU</span>
+            <span class="slot chat moved" style="--w: 46%">chat model, answering</span>
+            <span class="slot free" style="--w: 54%"></span>
+          </div>
+        </div>
+        <p class="ledger-note">When the image model has been unloaded, the chat model moves back to the GPU. Nothing runs out of memory:
+          a request that cannot fit gets a clear <code>409</code> naming the setting to change.</p>
+      </figure>
+    </div>
+  </section>
+
+  <div class="wrap prose home-prose">
+    {{ .Content }}
+  </div>
+</main>
+{{ end }}

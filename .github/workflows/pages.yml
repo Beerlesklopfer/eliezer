@@ -1,0 +1,53 @@
+# Project website (Hugo, docs/webpage/) on GitHub Pages: https://eliezer.bernau.family/
+# Runs on changes to the site and by hand.
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/webpage/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the website
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3.3.0
+        with:
+          hugo-version: '0.168.0'
+
+      - name: Hugo
+        run: hugo --source docs/webpage --minify --destination "$GITHUB_WORKSPACE/public"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

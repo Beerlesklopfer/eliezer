@@ -1,6 +1,6 @@
 # Eliezer
 
-[English](README.md) · **Deutsch**
+[English](README.md) · **Deutsch** · Website: [eliezer.bernau.family](https://eliezer.bernau.family/)
 
 **Eine GPU, viele Modellarten, ein Dienst.** Eliezer ist ein Modellverwalter für Linux ohne grafische Oberfläche,
 geschrieben in Rust. Er stellt lokale Sprach-, Bild-, Musik-, Sprachsynthese- und Spracherkennungsmodelle hinter

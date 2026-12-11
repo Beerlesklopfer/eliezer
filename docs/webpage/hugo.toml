@@ -1,0 +1,20 @@
+# Project website of Eliezer, published by .github/workflows/pages.yml
+# to https://eliezer.bernau.family/. Local preview:
+#   hugo server --source docs/webpage
+baseURL = "https://eliezer.bernau.family/"
+locale = "en"
+defaultContentLanguage = "en"
+title = "Eliezer"
+disableKinds = ["taxonomy", "term", "RSS", "section"]
+enableRobotsTXT = true
+
+[params]
+description = "Eliezer – one GPU, many models: a headless model manager for Linux that serves local language, vision, image, music and speech models behind OpenAI- and Anthropic-compatible APIs. Rust, GPL-3.0."
+repo = "https://github.com/Beerlesklopfer/eliezer"
+branch = "main"
+
+[markup.highlight]
+codeFences = false
+
+[markup.goldmark.renderer]
+unsafe = false
