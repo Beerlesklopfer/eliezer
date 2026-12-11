@@ -83,8 +83,16 @@ a:hover { color: #fff; }
 .hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 3rem; align-items: center; }
 .hero h1 {
   font: 700 clamp(2.3rem, 5vw, 3.8rem)/1.04 var(--display); letter-spacing: -0.01em; margin: 0 0 1.2rem; max-width: 16ch; text-wrap: balance;
-  background: linear-gradient(100deg, #ffffff 10%, #c9c0ff 45%, var(--glow) 95%);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
+  color: var(--ink);
+}
+@supports ((background-clip: text) or (-webkit-background-clip: text)) {
+  .hero h1 {
+    background: linear-gradient(100deg, #ffffff 10%, #c9c0ff 45%, var(--glow) 95%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+}
+@media print {
+  .hero h1 { color: #000; background: none; }
 }
 .lead { font-size: 1.14rem; color: var(--muted); max-width: 36rem; margin: 0 0 1.7rem; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.8rem; margin: 0; }
@@ -123,7 +131,7 @@ a:hover { color: #fff; }
 .prose { max-width: 46rem; }
 .prose.home-prose { padding: 1rem 1.25rem 4rem; max-width: 70rem; }
 .home-prose > p, .home-prose > ul, .home-prose > h2, .home-prose > h3, .home-prose > .codeblock, .home-prose > pre { max-width: 46rem; }
-.home-prose > table { max-width: 58rem; }
+.home-prose > .table-scroll { max-width: 58rem; }
 .prose h2 { font: 700 1.75rem/1.2 var(--display); letter-spacing: 0.01em; margin: 3.2rem 0 0.9rem; }
 .prose h2::before { content: ""; display: block; width: 3rem; height: 3px; margin-bottom: 0.8rem; border-radius: 3px; background: linear-gradient(90deg, var(--glow), var(--nebula)); box-shadow: 0 0 12px rgba(94, 230, 255, 0.6); }
 .prose h3 { font: 600 1.15rem var(--display); margin: 1.6rem 0 0.4rem; }
@@ -135,9 +143,9 @@ a:hover { color: #fff; }
 .prose pre { margin: 0 0 1.2rem; padding: 0.9rem 1.1rem; background: rgba(3, 6, 20, 0.85); color: #d8f7ff; border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; line-height: 1.5; }
 .prose pre code { background: none; border: 0; padding: 0; color: inherit; font-size: 0.86rem; overflow-wrap: normal; }
 .prose table {
-  border-collapse: collapse; margin: 0 0 1.4rem; width: 100%; display: block; overflow-x: auto; font-size: 0.92rem;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  border-collapse: collapse; width: 100%; font-size: 0.92rem;
 }
+.table-scroll { overflow-x: auto; margin: 0 0 1.4rem; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .prose th, .prose td { text-align: left; vertical-align: top; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--line); }
 .prose tr:last-child td { border-bottom: 0; }
 .prose th { font: 600 0.88rem var(--display); color: var(--glow); letter-spacing: 0.03em; white-space: nowrap; }

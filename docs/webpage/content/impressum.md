@@ -3,8 +3,6 @@ title: "Impressum und Datenschutz"
 lang: "de"
 ---
 
-*Legal notice and privacy policy, in German as required by German law.*
-
 ## Impressum {#impressum}
 
 ### Angaben nach § 5 DDG {#anbieter}
@@ -50,7 +48,7 @@ Wer per E-Mail oder Telefon Kontakt aufnimmt, dessen Angaben werden nur zur Bear
 
 ### Das Programm selbst {#programm}
 
-Eliezer läuft auf Ihrem eigenen Rechner und verarbeitet Anfragen und Modelle dort. Es sendet keine Nutzungsdaten und fragt nicht von sich aus nach neuen Versionen. Verbindungen zu Hugging Face entstehen nur, wenn Sie selbst Modelle suchen oder herunterladen; dann gelten die Bedingungen von Hugging Face.
+Eliezer läuft auf Ihrem eigenen Rechner und verarbeitet Anfragen und Modelle dort. Es sendet keine Nutzungsdaten und fragt nicht von sich aus nach neuen Versionen. Verbindungen zu Hugging Face entstehen nur, wenn Sie oder ein von Ihnen berechtigter Client Modelle suchen oder herunterladen; dann gelten die Bedingungen von Hugging Face.
 
 ### Ihre Rechte {#rechte}
 

@@ -22,7 +22,7 @@
         <figcaption id="ledger-caption">Payload bay: GPU memory as a budget <span>(schematic)</span></figcaption>
         <div class="ledger-step">
           <p class="ledger-when"><span class="t">T+0</span> a chat request</p>
-          <div class="card" role="img" aria-label="GPU: chat model loaded, the rest free. CPU: idle.">
+          <div class="card" role="img" aria-label="GPU: chat model loaded, the rest free.">
             <span class="slot gpu-label">GPU</span>
             <span class="slot chat" style="--w: 46%">chat model</span>
             <span class="slot free" style="--w: 54%">free</span>
@@ -45,7 +45,7 @@
             <span class="slot free" style="--w: 54%"></span>
           </div>
         </div>
-        <p class="ledger-note">When the image model is idle, the chat model moves back to the GPU. Nothing runs out of memory:
+        <p class="ledger-note">When the image model has been unloaded, the chat model moves back to the GPU. Nothing runs out of memory:
           a request that cannot fit gets a clear <code>409</code> naming the setting to change.</p>
       </figure>
     </div>

@@ -22,7 +22,7 @@ The name comes from Eliezer, the servant of Abraham who managed the household an
 | Models and memory | `/v1/models`, `/api/v1/models/…`, `/api/v1/status` | `ls`, `ps`, `load`, `unload`, `status` |
 | Models from Hugging Face | `/api/v1/hub/…`, `/api/v1/models/download` | `search`, `get`, `download` |
 
-It speaks the Anthropic Messages API as well as the OpenAI API, and its management API has the shape of LM Studio 0.4, so existing integrations keep working. The full interface: [API reference](https://github.com/Beerlesklopfer/eliezer/blob/main/docs/wiki/API.md).
+It speaks the Anthropic Messages API as well as the OpenAI API, and its management API has the shape of LM Studio 0.4, so existing integrations keep working. The full interface: [API reference](https://github.com/Beerlesklopfer/eliezer/wiki/API).
 
 ## How it works {#how}
 
@@ -40,7 +40,7 @@ eliezer transcribe ~/Audio --recursive --out ~/Texts --language de
 
 ## Measured on real hardware {#measured}
 
-One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the service's own endpoints. Circumstances of each measurement: [status log](https://github.com/Beerlesklopfer/eliezer/blob/main/docs/wiki/Status.md).
+One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the service's own endpoints. Circumstances of each measurement: [status log](https://github.com/Beerlesklopfer/eliezer/wiki/Status).
 
 | Task | Model | Result |
 |---|---|---|
@@ -50,7 +50,7 @@ One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the se
 | Draw an image, 20 steps | Qwen Image 2.1 Q4_K_M | 13 s at 512×512, about 80 s at 1024×1024 |
 | Compose a song | MiniMax Music 3 Q4_0 | 30 s of music in 2 min 32 s |
 | Read a text aloud with a cloned voice | Chatterbox Q8_0 | 5 min 45 s of audio in 94 s, first sound after 0.9 s |
-| Transcribe a German recording | Whisper large-v3-turbo | 53 min 48 s in about 50 s, 60× real time |
+| Transcribe a German recording | Whisper large-v3-turbo | 53 min 48 s in 49 to 53 s, about 60× real time |
 | Text → speech → text, 1 504 words | Chatterbox + Whisper | word error rate 0.8 % to 1.9 % |
 
 ## Safe to run as a service {#security}
@@ -58,11 +58,11 @@ One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the se
 - **Allowlist.** Only models listed in the configuration are loaded. Model names in requests are keys from that list, never paths; no request value reaches a command line or a shell unchecked.
 - **Secrets stay secret.** API keys and the Hugging Face token live in files with mode 0600 or in the environment – never in logs, error messages or process arguments visible in `ps`.
 - **Controlled downloads.** Only from allowed repositories, pinned to a commit and checked against SHA-256. Interrupted downloads resume.
-- **Tests without hardware.** Close to 400 tests run without network and GPU, against stand-in backends that imitate the real ones, including their failures.
+- **Tests without hardware.** More than 400 tests run without network and GPU, against stand-in backends that imitate the real ones, including their failures.
 
 ## Try it {#try}
 
-Eliezer comes as a Debian package with the ROCm runtime and helper programs bundled, as a container image with Compose files for Docker and Podman, or built from source with Cargo. The model runtime is chosen at build time: `rocm`, `cuda`, `vulkan` or `cpu`. There are no prebuilt downloads yet; you build the package on your own machine.
+Eliezer comes as a Debian package with the ROCm runtime and helper programs bundled, or built from source with Cargo. The model runtime is chosen at build time: `rocm`, `cuda`, `vulkan` or `cpu`. There are no prebuilt downloads yet; you build the package on your own machine. A container image with Compose files for Docker and Podman exists as well, but it does not contain a model runtime yet.
 
 Debian package:
 
@@ -71,12 +71,6 @@ git clone https://github.com/Beerlesklopfer/eliezer.git
 cd eliezer
 scripts/build-deb.sh
 sudo apt install ./target/debian/eliezer_*_amd64.deb
-```
-
-Container with Podman:
-
-```bash
-podman-compose -f compose.yaml -f compose.podman.yaml up -d --build
 ```
 
 First steps:
