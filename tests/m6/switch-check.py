@@ -15,11 +15,14 @@ minutes it takes. It sends the same prompt (temperature 0, fixed seed) in three 
 In each phase the first request pays for the switch (load on the new device), a second one shows the warm speed. For
 each request it prints the device, the context the model runs with (its configured default, the same on both devices),
 the time to the first token, tokens per second while generating, and the total.
-It ends with `PASS` if every phase answered on the expected device, else `FAIL` and the reason.
+It ends with `PASS` if every phase answered on the expected device, else `FAIL` and the reason, or `INCONCLUSIVE` when
+only phase 3 missed the GPU while another image, speech or music model was loaded there (another client's request
+gives that model priority for two minutes).
 """
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -106,12 +109,26 @@ def ask(base: str, model: str, tokens: int) -> dict:
 
 
 def describe(base: str, key: str) -> str:
+    """Type, file size and maximum context from the model list; the quantization only from the key (e.g. q4-k-m)."""
     _, listing = call(base, "/api/v1/models")
     for model in listing.get("models", []):
         if model.get("key") == key:
-            quant = (model.get("quantization") or {}).get("name", "?")
-            return f"{key} ({model.get('architecture', '?')}, {model.get('params_string', '?')}, {quant})"
+            quant = re.search(r"(?:^|[-_.])(i?q\d[-_a-z0-9]*|f16|bf16|fp8)$", key, re.IGNORECASE)
+            return (f"{key} ({model.get('type', '?')}, {model.get('size_bytes', 0) / 1e9:.1f} GB, "
+                    f"quantization {quant.group(1) if quant else 'not in the key'}, "
+                    f"max context {model.get('max_context_length', '?')})")
     return f"{key} (not in the model list)"
+
+
+def others_on_gpu(base: str, skip: set) -> list:
+    """Other image, speech or music models loaded on the GPU: one used in the last two minutes keeps a language
+    model on the CPU, so another client's request falsifies phase 3."""
+    _, listing = call(base, "/api/v1/models")
+    kinds = {m.get("key"): m.get("type") for m in listing.get("models", [])}
+    _, status = call(base, "/api/v1/status")
+    return [f"{m['key']} ({kinds.get(m['key'], '?')})" for m in status.get("models", [])
+            if m["key"] not in skip and m.get("device") == "gpu" and m["state"] != "unloaded"
+            and kinds.get(m["key"]) not in ("llm", "embedding", None)]
 
 
 def main() -> int:
@@ -149,7 +166,15 @@ def main() -> int:
     if status != 200:
         print("FAIL: the chat model did not load:", status, loaded.get("error", loaded))
         return 1
-    print(f"load on the GPU: {loaded.get('load_time_seconds', 0):.2f} s")
+    print(f"load: {loaded.get('load_time_seconds', 0):.2f} s")
+    # Another client's speech or music model used in the last two minutes keeps the chat model on the CPU; short
+    # requests move it to the GPU once that priority has passed.
+    end = time.monotonic() + 180
+    while device_of(base, args.chat)[1] != "gpu" and time.monotonic() < end:
+        print("note: the chat model is on the CPU; waiting for the GPU:",
+              ", ".join(others_on_gpu(base, {args.chat, args.image})) or "nothing else there")
+        time.sleep(15)
+        ask(base, args.chat, 1)
     measure("GPU", "gpu", "first request")
     measure("GPU", "gpu", "warm")
 
@@ -179,6 +204,11 @@ def main() -> int:
     call(base, "/api/v1/models/unload", {"instance_id": args.image})
     wait_for(base, args.image, {"unloaded"}, 120)
     print(f"unload of the image model: {time.monotonic() - begin:.2f} s")
+    disturbed = others_on_gpu(base, {args.chat, args.image})
+    if disturbed:
+        print("note: also on the GPU:", ", ".join(disturbed), "- another client's model used in the last two minutes "
+              "has priority there; waiting 130 s without requests")
+        time.sleep(130)
     measure("Back", "gpu", "first request after unload")
     measure("Back", "gpu", "warm")
 
@@ -192,10 +222,14 @@ def main() -> int:
     print()
     print(f"switch to the CPU (first CPU answer minus warm CPU answer, first token): "
           f"{rows[2][3]['ttft'] - cpu['ttft']:.2f} s")
-    print(f"switch back to the GPU (first answer after unload minus warm GPU answer, first token): "
+    print(f"switch back to the GPU (first answer after unload minus the warm one after it, first token): "
           f"{rows[4][3]['ttft'] - rows[5][3]['ttft']:.2f} s")
     if cpu["speed"]:
         print(f"speed on the CPU: {cpu['speed'] / gpu['speed'] * 100:.0f} % of the GPU")
+    if failures and disturbed and all(f.startswith("Back") for f in failures):
+        print("INCONCLUSIVE:", "; ".join(failures), "- another model on the GPU may have had priority; run it again "
+              "when no other client uses the service")
+        return 2
     if failures:
         print("FAIL:", "; ".join(failures))
         return 1

@@ -90,7 +90,8 @@ whose chat template supports tool calls. This shows how the memory estimate and 
 Eliezer's main idea is that a language model keeps answering on the CPU while an image model holds the GPU, and moves
 back afterwards. This check measures that on an installed service ([INSTALL.MD](INSTALL.MD)) with a language model set
 to `device = "auto"` and a diffusion model (`kind = "image"`) in its configuration, and the `[cpu]` section enabled. It
-unloads both models first, so nothing else should use the service for those few minutes.
+unloads both models first, so nothing else should use the service for those few minutes. If another client uses a
+speech or music model on the GPU meanwhile, that model has priority for two minutes; the check waits that out.
 
 ```bash
 export ELIEZER_API_KEY=...   # only if the service has API keys; never on the command line
@@ -100,7 +101,8 @@ python3 -I tests/m6/switch-check.py http://127.0.0.1:1234 <language model key> <
 It sends the same prompt (temperature 0, fixed seed) three times two: with the language model alone on the GPU, while an
 image is drawn and the language model answers on the CPU, and after the image model is unloaded and the language model
 has moved back. For each answer it prints the device, the context, the time to the first token and the tokens per
-second, then what each switch cost and `PASS` or `FAIL`. Include `switch-check.txt` in your report with the language
+second, then what each switch cost and `PASS`, `FAIL`, or `INCONCLUSIVE` when another client's model kept the language
+model on the CPU. Include `switch-check.txt` in your report with the language
 model's file name and quantization.
 
 ## 4. Collect the facts about your system

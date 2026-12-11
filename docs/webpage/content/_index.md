@@ -47,7 +47,7 @@ One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the se
 |---|---|---|
 | Load, answer, unload a language model | Mistral | 1.53 s, 0.37 s, 0.03 s |
 | Read a scanned invoice (vision) | olmOCR 2 7B, Qwen3.8 27B, Gemma 4 26B | all three read invoice number and total correctly |
-| Language model on the CPU while an image model holds the GPU | Mistral | answered in 3 s, image model stayed loaded |
+| The same prompt on the GPU, on the CPU while an image is drawn, and back on the GPU | Mistral 7B Instruct v0.3 Q4_K_M, context 32 768, 200 tokens; FLUX.2 klein 4B at 512×512 | GPU about 125 tokens/s; CPU 11 to 13.5 tokens/s, about a tenth; the switch to the CPU adds 0.9 to 1.3 s to the first token, the way back 0.7 to 1.6 s ([check](https://github.com/Beerlesklopfer/eliezer/blob/main/tests/m6/switch-check.py)) |
 | Mixture-of-experts model larger than the card, experts of 8 layers in RAM | Qwen4 35B-A3B UD-Q4_K_M | loaded in 5.2 s, about 55 tokens/s, 21.3 GB on the GPU |
 | Draw an image, 20 steps | Qwen Image 2.1 Q4_K_M | 13 s at 512×512, about 80 s at 1024×1024 |
 | Compose a song | MiniMax Music 3 Q4_0 | 30 s of music in 2 min 32 s |
