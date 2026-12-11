@@ -28,7 +28,7 @@ Texte und Gestaltung dieser Seite © 2026 Jörg Bernau. Das Programm Eliezer ste
 
 ## Datenschutz {#datenschutz}
 
-**Kurz gesagt:** Diese Webseite setzt keine Cookies, zählt keine Besuche, hat kein Formular und kein Benutzerkonto und lädt keine Schriften, Skripte oder Bilder von fremden Rechnern. Sie wird nur über HTTPS ausgeliefert.
+**Kurz gesagt:** Ohne Ihre Zustimmung setzt diese Webseite keine Cookies. Sie hat kein Formular und kein Benutzerkonto und lädt Schriften und Bilder nur von sich selbst. Einziges fremdes Skript ist die Besucherstatistik (Matomo, siehe unten); sie lädt und setzt Cookies nur, wenn Sie zustimmen. Die Seite wird nur über HTTPS ausgeliefert.
 
 ### Verantwortlicher {#verantwortlicher}
 
@@ -38,9 +38,19 @@ Jörg Bernau, Lagesche Str. 40, 32657 Lemgo, Telefon 0174 1738291, E-Mail [conta
 
 Die Seite wird über GitHub Pages ausgeliefert (GitHub, Inc.). Beim Abruf verarbeitet GitHub technische Zugriffsdaten wie IP-Adresse, Datum und Uhrzeit, aufgerufene Adresse und Browserangaben, um die Seite auszuliefern und den Dienst zu sichern. Dabei können Daten in die USA übermittelt werden; GitHub ist nach dem EU-US Data Privacy Framework zertifiziert. Wie lange GitHub diese Protokolle aufbewahrt, legt GitHub fest. Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO. Einzelheiten nennt die [Datenschutzerklärung von GitHub](https://docs.github.com/de/site-policy/privacy-policies/github-general-privacy-statement).
 
+### Besucherstatistik (Matomo) {#matomo}
+
+Mit Ihrer Einwilligung zählt ein eigener Matomo-Server unter stats.forgeiec.io, wie oft die Seite aufgerufen wird. Beim ersten Besuch fragt ein Hinweis danach. Solange Sie nicht zustimmen, lädt die Seite nichts von stats.forgeiec.io und setzt keine Cookies. Ihre Wahl speichert die Seite im lokalen Speicher Ihres Browsers (`eliezer-stats`), damit sie nicht bei jedem Aufruf erneut fragt.
+
+Nach der Zustimmung lädt Ihr Browser ein Skript von stats.forgeiec.io und übermittelt dabei Ihre IP-Adresse. Matomo setzt die Cookies `_pk_id` (zufällige Besucher-ID zur Wiedererkennung, 13 Monate), `_pk_ses` (laufender Besuch, 30 Minuten) und, wenn Sie über eine andere Seite kommen, `_pk_ref` (Herkunftsseite, 6 Monate); ein Test-Cookie `_pk_testcookie` wird sofort wieder gelöscht. Erfasst werden die aufgerufenen Seiten, angeklickte Links, Datum, Uhrzeit und Ortszeit, Ladezeit der Seite, Herkunftsseite, Browser mit Version und unterstützten Funktionen (etwa Cookies, PDF-Anzeige), Betriebssystem, Sprache, Bildschirmauflösung und die gekürzte IP-Adresse. Die IP-Adresse kürzt Matomo vor dem Speichern um die letzten zwei Bytes (aus 192.168.1.23 wird 192.168.0.0), sodass sie keiner Person mehr zugeordnet werden kann. Das Protokoll des Webservers auf stats.forgeiec.io enthält die vollständige IP-Adresse; es dient nur der Sicherheit des Servers und wird nach 14 Tagen gelöscht.
+
+Der Server steht bei der Hetzner Online GmbH (Industriestr. 25, 91710 Gunzenhausen) in einem Rechenzentrum in der EU; Hetzner verarbeitet die Daten dabei nur in unserem Auftrag (Art. 28 DSGVO). Außer an Hetzner als Auftragsverarbeiter werden die Daten nicht weitergegeben und nicht in Länder außerhalb der EU übermittelt.
+
+Rechtsgrundlage ist Ihre Einwilligung (Art. 6 Abs. 1 lit. a DSGVO, § 25 Abs. 1 TDDDG). Sie können sie jederzeit mit Wirkung für die Zukunft widerrufen: unten auf jeder Seite über „Change statistics settings“ und dann „Decline“. Die Matomo-Cookies werden dabei gelöscht.
+
 ### Links zu anderen Anbietern {#links}
 
-Daten gehen erst dann an einen anderen Anbieter, etwa an GitHub für den Quelltext, wenn Sie einem Link dorthin folgen.
+Daten gehen erst dann an einen anderen Anbieter, etwa an GitHub für den Quelltext, wenn Sie einem Link dorthin folgen; haben Sie der Statistik zugestimmt, zählt Matomo den Klick auf den Link.
 
 ### Kontaktaufnahme {#kontakt}
 

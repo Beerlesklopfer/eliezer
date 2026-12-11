@@ -13,6 +13,12 @@
       <li><a href="{{ "impressum/" | relURL }}" hreflang="de">Impressum</a></li>
       <li><a href="{{ "impressum/#datenschutz" | relURL }}" hreflang="de">Datenschutz</a></li>
     </ul>
+    {{- if site.Params.matomo }}
+    <p class="quiet">Visitor statistics with Matomo only with your consent, on our own server in the EU.
+      <a href="{{ "impressum/#matomo" | relURL }}" hreflang="de">Privacy (German)</a>
+      <a href="{{ "impressum/#matomo" | relURL }}" data-stats-settings hidden>Change statistics settings</a></p>
+    {{- else }}
     <p class="quiet">This site sets no cookies, counts no visits and loads nothing from other servers.</p>
+    {{- end }}
   </div>
 </footer>

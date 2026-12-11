@@ -9,7 +9,7 @@ single graphics card. It was built to replace LM Studio as the model server of t
 [MultiGPT](https://github.com/Beerlesklopfer/multi-gpt), and it works with any client that speaks those interfaces.
 
 The name comes from Eliezer, the servant of Abraham who managed the household and carried out his errands
-([why this name](docs/wiki/ProjectName.md)).
+([why this name](https://github.com/Beerlesklopfer/eliezer/wiki/ProjectName)).
 
 ## The problem
 
@@ -33,7 +33,7 @@ model is using the GPU.
 
 Because it speaks the Anthropic Messages API as well as the OpenAI API, clients such as Claude Code can work against local
 models. The management API (`/api/v1`) has the same shape as that of LM Studio 0.4, so existing integrations keep working.
-The full interface is in [docs/wiki/API.md](docs/wiki/API.md).
+The full interface is in the [API reference in the wiki](https://github.com/Beerlesklopfer/eliezer/wiki/API).
 
 ## How it works
 
@@ -105,7 +105,7 @@ combines what Eliezer does:
 ## Measured on real hardware
 
 All figures are from one machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the service's own endpoints.
-Details and the circumstances of each measurement are in [docs/wiki/Status.md](docs/wiki/Status.md) and
+Details and the circumstances of each measurement are in the [status log in the wiki](https://github.com/Beerlesklopfer/eliezer/wiki/Status) and
 [docs/Runtimes.md](docs/Runtimes.md).
 
 | Task | Model | Result |
@@ -167,7 +167,7 @@ Version 0.6.0, developed since October 2026. Everything in the tables above is i
 
 ## Project
 
-- License: [GPL-3.0](LICENSE). Bundled third-party components and their licenses: [docs/wiki/Dependencies.md](docs/wiki/Dependencies.md).
+- License: [GPL-3.0](LICENSE). Bundled third-party components and their licenses: [Dependencies in the wiki](https://github.com/Beerlesklopfer/eliezer/wiki/Dependencies).
 - Specification: [docs/Specification.md](docs/Specification.md), roadmap with milestones: [docs/Implementation.md](docs/Implementation.md),
   findings about the third-party programs: [docs/Runtimes.md](docs/Runtimes.md).
 - Eliezer is developed with AI coding agents working under written rules ([AGENTS.md](AGENTS.md)): small commits, every

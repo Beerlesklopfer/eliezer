@@ -10,7 +10,7 @@ Ersatz für LM Studio im selbst gehosteten Familien-KI-System [MultiGPT](https:/
 arbeitet aber mit jedem Client zusammen, der diese Schnittstellen spricht.
 
 Der Name geht auf Eliezer zurück, den Knecht Abrahams, der dessen Haus verwaltete und seine Aufträge ausführte
-([warum dieser Name](docs/wiki/ProjectName.md)).
+([warum dieser Name](https://github.com/Beerlesklopfer/eliezer/wiki/ProjectName)).
 
 ## Das Problem
 
@@ -34,7 +34,7 @@ und verlagert Sprachmodelle auf die CPU, solange ein Bildmodell die GPU belegt.
 
 Weil Eliezer neben der OpenAI- auch die Anthropic-Messages-API spricht, können Clients wie Claude Code mit lokalen Modellen
 arbeiten. Die Verwaltungs-API (`/api/v1`) hat dieselbe Form wie die von LM Studio 0.4, bestehende Anbindungen funktionieren
-also weiter. Die vollständige Schnittstelle beschreibt [docs/wiki/API.md](docs/wiki/API.md) (englisch).
+also weiter. Die vollständige Schnittstelle steht in der [API-Beschreibung im Wiki](https://github.com/Beerlesklopfer/eliezer/wiki/API) (englisch).
 
 ## Wie es funktioniert
 
@@ -110,7 +110,7 @@ auf ihren Quellcode.
 ## Gemessen auf echter Hardware
 
 Alle Werte stammen von einem Rechner mit einer AMD Radeon RX 7900 XTX (24 GB, ROCm) und wurden über die Endpunkte des
-Dienstes selbst geprüft. Einzelheiten und die Umstände jeder Messung stehen in [docs/wiki/Status.md](docs/wiki/Status.md)
+Dienstes selbst geprüft. Einzelheiten und die Umstände jeder Messung stehen im [Statusprotokoll im Wiki](https://github.com/Beerlesklopfer/eliezer/wiki/Status)
 und [docs/Runtimes.md](docs/Runtimes.md) (englisch).
 
 | Aufgabe | Modell | Ergebnis |
@@ -173,7 +173,7 @@ Version 0.6.0, entwickelt seit Oktober 2026. Alles in den Tabellen oben ist umge
 
 ## Projekt
 
-- Lizenz: [GPL-3.0](LICENSE). Mitgelieferte Fremdkomponenten und ihre Lizenzen: [docs/wiki/Dependencies.md](docs/wiki/Dependencies.md).
+- Lizenz: [GPL-3.0](LICENSE). Mitgelieferte Fremdkomponenten und ihre Lizenzen: [Dependencies im Wiki](https://github.com/Beerlesklopfer/eliezer/wiki/Dependencies).
 - Spezifikation: [docs/Specification.md](docs/Specification.md), Fahrplan mit Meilensteinen: [docs/Implementation.md](docs/Implementation.md),
   Erkenntnisse zu den Fremdprogrammen: [docs/Runtimes.md](docs/Runtimes.md) (alle englisch).
 - Eliezer wird mit KI-Programmieragenten entwickelt, die nach schriftlichen Regeln arbeiten ([AGENTS.md](AGENTS.md)):
