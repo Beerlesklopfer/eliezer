@@ -47,7 +47,7 @@ Ein Rechner mit einer AMD Radeon RX 7900 XTX (24 GB, ROCm), geprüft über die E
 |---|---|---|
 | Sprachmodell laden, antworten, entladen | Mistral | 1,53 s, 0,37 s, 0,03 s |
 | Eine gescannte Rechnung lesen (Bildverstehen) | olmOCR 2 7B, Qwen3.8 27B, Gemma 4 26B | alle drei lasen Rechnungsnummer und Summe richtig |
-| Sprachmodell auf der CPU, während ein Bildmodell die GPU belegt | Mistral | Antwort in 3 s, das Bildmodell blieb geladen |
+| Derselbe Prompt auf der GPU, auf der CPU während ein Bild entsteht, und zurück auf der GPU | Mistral 7B Instruct v0.3 Q4_K_M, Kontext 32 768, 200 Tokens; FLUX.2 klein 4B bei 512×512 | GPU etwa 125 Tokens/s; CPU 11 bis 13,5 Tokens/s, etwa ein Zehntel; der Wechsel auf die CPU verzögert das erste Token um 0,9 bis 1,3 s, der Weg zurück um 0,7 bis 1,6 s ([Prüfskript](https://github.com/Beerlesklopfer/eliezer/blob/main/tests/m6/switch-check.py), englisch) |
 | Mixture-of-Experts-Modell größer als die Karte, Experten von 8 Schichten im RAM | Qwen4 35B-A3B UD-Q4_K_M | in 5,2 s geladen, etwa 55 Tokens/s, 21,3 GB auf der GPU |
 | Ein Bild zeichnen, 20 Schritte | Qwen Image 2.1 Q4_K_M | 13 s bei 512×512, etwa 80 s bei 1024×1024 |
 | Ein Lied komponieren | MiniMax Music 3 Q4_0 | 30 s Musik in 2 min 32 s |
@@ -60,6 +60,7 @@ Ein Rechner mit einer AMD Radeon RX 7900 XTX (24 GB, ROCm), geprüft über die E
 - **Positivliste.** Geladen wird nur, was in der Konfiguration steht. Modellnamen in Anfragen sind Schlüssel aus dieser Liste, nie Pfade; kein Wert aus einer Anfrage erreicht ungeprüft eine Kommandozeile oder eine Shell.
 - **Geheimnisse bleiben geheim.** API-Schlüssel und das Hugging-Face-Token liegen in Dateien mit Modus 0600 oder in der Umgebung – nie in Logs, Fehlermeldungen oder in Prozessargumenten, die `ps` zeigt.
 - **Kontrollierte Downloads.** Nur aus erlaubten Repositories, auf einen Commit festgelegt und gegen SHA-256 geprüft. Abgebrochene Downloads werden fortgesetzt.
+- **Klare Ablehnungen.** Jedes Laden wird gegen ein Speicherbudget geplant. Ein Modell, das auch nach dem Verdrängen untätiger Modelle nicht passt, wird mit `409 insufficient_memory` abgelehnt; die Meldung nennt den benötigten und den freien Speicher und die Einstellung, die zu ändern ist. Eine Anfrage, die länger als `queue_wait_secs` (120 s) wartet, bekommt `503`. Scheitert ein Backend beim Laden, bekommt die Anfrage `502 backend_error`, und das Modell wird 30 s später erneut versucht. Das Budget wird geplant, nicht vom Kernel erzwungen: Eine falsche Größe kann Karte oder Arbeitsspeicher trotzdem überbuchen; deshalb hat eine auf der Karte gemessene Größe Vorrang vor der berechneten.
 - **Kein stilles Hängen.** Eine Anfrage, bei der das Modell 15 Minuten (einstellbar) keinen Fortschritt macht, endet mit 504 `stalled`, statt den Client endlos warten zu lassen; lange Prompts und Anfragen, die hinter laufenden warten, gelten nicht als hängend.
 - **Tests ohne Hardware.** Mehr als 400 Tests laufen ohne Netz und ohne GPU, gegen Stellvertreter-Backends, die die echten nachahmen – samt ihrer Fehler.
 

@@ -47,7 +47,7 @@ One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the se
 |---|---|---|
 | Load, answer, unload a language model | Mistral | 1.53 s, 0.37 s, 0.03 s |
 | Read a scanned invoice (vision) | olmOCR 2 7B, Qwen3.8 27B, Gemma 4 26B | all three read invoice number and total correctly |
-| Language model on the CPU while an image model holds the GPU | Mistral | answered in 3 s, image model stayed loaded |
+| The same prompt on the GPU, on the CPU while an image is drawn, and back on the GPU | Mistral 7B Instruct v0.3 Q4_K_M, context 32 768, 200 tokens; FLUX.2 klein 4B at 512×512 | GPU about 125 tokens/s; CPU 11 to 13.5 tokens/s, about a tenth; the switch to the CPU adds 0.9 to 1.3 s to the first token, the way back 0.7 to 1.6 s ([check](https://github.com/Beerlesklopfer/eliezer/blob/main/tests/m6/switch-check.py)) |
 | Mixture-of-experts model larger than the card, experts of 8 layers in RAM | Qwen4 35B-A3B UD-Q4_K_M | loaded in 5.2 s, about 55 tokens/s, 21.3 GB on the GPU |
 | Draw an image, 20 steps | Qwen Image 2.1 Q4_K_M | 13 s at 512×512, about 80 s at 1024×1024 |
 | Compose a song | MiniMax Music 3 Q4_0 | 30 s of music in 2 min 32 s |
@@ -60,6 +60,7 @@ One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the se
 - **Allowlist.** Only models listed in the configuration are loaded. Model names in requests are keys from that list, never paths; no request value reaches a command line or a shell unchecked.
 - **Secrets stay secret.** API keys and the Hugging Face token live in files with mode 0600 or in the environment – never in logs, error messages or process arguments visible in `ps`.
 - **Controlled downloads.** Only from allowed repositories, pinned to a commit and checked against SHA-256. Interrupted downloads resume.
+- **Clear refusals.** Every load is planned against a memory budget. A model that does not fit even after evicting idle models is refused with `409 insufficient_memory`, naming the memory needed and free and the setting to change. A request that waits longer than `queue_wait_secs` (120 s) gets `503`. If a backend fails to load a model, the request gets `502 backend_error`, and the model is tried again 30 s later. The budget is planned, not enforced by the kernel: a size that is wrong can still overcommit the card or the RAM, which is why a size measured on the card takes precedence over the calculated one.
 - **No silent hangs.** A request whose model makes no progress for 15 minutes (configurable) ends with 504 `stalled` instead of holding the client forever; long prompts and requests waiting behind busy ones are not mistaken for a stall.
 - **Tests without hardware.** More than 400 tests run without network and GPU, against stand-in backends that imitate the real ones, including their failures.
 
