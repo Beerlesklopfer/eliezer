@@ -4,49 +4,44 @@
     <div class="orbit" aria-hidden="true"></div>
     <div class="wrap hero-grid">
       <div class="hero-text">
-        <h1>Mission control for one GPU and many&nbsp;models.</h1>
-        <p class="lead">
-          Eliezer is a headless model manager for Linux, written in Rust. It serves local language, vision, image, music,
-          speech synthesis and speech recognition models behind OpenAI- and Anthropic-compatible interfaces – and makes
-          them take turns on a single graphics card.
-        </p>
+        <h1>{{ T "heroTitle" | safeHTML }}</h1>
+        <p class="lead">{{ T "heroLead" }}</p>
         <p class="actions">
-          <a class="button" href="#try">Try it</a>
-          <a class="button quiet-button" href="{{ site.Params.repo }}">Source on GitHub</a>
+          <a class="button" href="#try">{{ T "navTry" }}</a>
+          <a class="button quiet-button" href="{{ site.Params.repo }}">{{ T "sourceOnGitHub" }}</a>
         </p>
       </div>
 
       {{- /* The characteristic thing: GPU memory treated as a budget. A schematic,
              not a measurement; the measured figures are in the table below. */}}
       <figure class="ledger" aria-labelledby="ledger-caption">
-        <figcaption id="ledger-caption">Payload bay: GPU memory as a budget <span>(schematic)</span></figcaption>
+        <figcaption id="ledger-caption">{{ T "ledgerCaption" }} <span>({{ T "schematic" }})</span></figcaption>
         <div class="ledger-step">
-          <p class="ledger-when"><span class="t">T+0</span> a chat request</p>
-          <div class="card" role="img" aria-label="GPU: chat model loaded, the rest free.">
+          <p class="ledger-when"><span class="t">T+0</span> {{ T "ledgerT0" }}</p>
+          <div class="card" role="img" aria-label="{{ T "ariaGpuChat" }}">
             <span class="slot gpu-label">GPU</span>
-            <span class="slot chat" style="--w: 46%">chat model</span>
-            <span class="slot free" style="--w: 54%">free</span>
+            <span class="slot chat" style="--w: 46%">{{ T "slotChat" }}</span>
+            <span class="slot free" style="--w: 54%">{{ T "slotFree" }}</span>
           </div>
-          <div class="card cpu" role="img" aria-label="CPU: nothing loaded.">
+          <div class="card cpu" role="img" aria-label="{{ T "ariaCpuIdle" }}">
             <span class="slot gpu-label">CPU</span>
-            <span class="slot free" style="--w: 100%">idle</span>
+            <span class="slot free" style="--w: 100%">{{ T "slotIdle" }}</span>
           </div>
         </div>
         <div class="ledger-step">
-          <p class="ledger-when"><span class="t">T+1</span> an image request arrives</p>
-          <div class="card" role="img" aria-label="GPU: image model loaded, the rest free.">
+          <p class="ledger-when"><span class="t">T+1</span> {{ T "ledgerT1" }}</p>
+          <div class="card" role="img" aria-label="{{ T "ariaGpuImage" }}">
             <span class="slot gpu-label">GPU</span>
-            <span class="slot image" style="--w: 70%">image model</span>
-            <span class="slot free" style="--w: 30%">free</span>
+            <span class="slot image" style="--w: 70%">{{ T "slotImage" }}</span>
+            <span class="slot free" style="--w: 30%">{{ T "slotFree" }}</span>
           </div>
-          <div class="card cpu" role="img" aria-label="CPU: the chat model, moved here, still answering.">
+          <div class="card cpu" role="img" aria-label="{{ T "ariaCpuChat" }}">
             <span class="slot gpu-label">CPU</span>
-            <span class="slot chat moved" style="--w: 46%">chat model, answering</span>
+            <span class="slot chat moved" style="--w: 46%">{{ T "slotChatAnswering" }}</span>
             <span class="slot free" style="--w: 54%"></span>
           </div>
         </div>
-        <p class="ledger-note">When the image model has been unloaded, the chat model moves back to the GPU. Nothing runs out of memory:
-          a request that cannot fit gets a clear <code>409</code> naming the setting to change.</p>
+        <p class="ledger-note">{{ T "ledgerNote" | safeHTML }}</p>
       </figure>
     </div>
   </section>

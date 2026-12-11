@@ -163,7 +163,7 @@ a:hover { color: #fff; }
   border-radius: 8px 8px 0 0; padding: 0.25rem 0.9rem;
 }
 .kopieren:hover { color: #fff; box-shadow: 0 0 12px rgba(94, 230, 255, 0.35); }
-.sr-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sr-status, .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* --- footer ------------------------------------------------------------- */
 .foot { border-top: 1px solid var(--line); padding: 1.8rem 0 2.4rem; font-size: 0.92rem; background: rgba(3, 6, 20, 0.55); }

@@ -1,14 +1,13 @@
 {{- /* Consent bar for the visitor statistics, early in the DOM (keyboard and
        screen readers reach it first), shown at the bottom by CSS. */ -}}
 {{- if and site.Params.matomo hugo.IsProduction }}
-<div class="stats" id="stats" role="region" tabindex="-1" aria-label="Cookies for visitor statistics" hidden>
+<div class="stats" id="stats" role="region" tabindex="-1" aria-label="{{ T "statsLabel" }}" hidden>
   <p>
-    <strong>Cookies?</strong> Only if you agree: Matomo then counts visits with cookies, on our own server in the EU,
-    with a shortened IP address. <a href="{{ "impressum/#matomo" | relURL }}" hreflang="de">Details (German)</a>
+    {{ T "statsText" | safeHTML }} <a href="{{ "impressum/#matomo" | relURL }}" hreflang="de">{{ T "statsDetails" }}</a>
   </p>
   <p class="stats-buttons">
-    <button type="button" data-choice="yes">Accept</button>
-    <button type="button" data-choice="no">Decline</button>
+    <button type="button" data-choice="yes">{{ T "statsAccept" }}</button>
+    <button type="button" data-choice="no">{{ T "statsDecline" }}</button>
   </p>
 </div>
 {{- end }}
