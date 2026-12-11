@@ -1,0 +1,11 @@
+{{- /* Visitor statistics (Matomo, site.Params.matomo) with consent, only in
+       the published site. Matomo and its cookies load only after "Accept",
+       see assets/js/stats.js; the bar is _partials/stats-bar.html. */ -}}
+{{- with site.Params.matomo }}
+{{- $m := . }}
+{{- if hugo.IsProduction }}
+{{- with resources.Get "js/stats.js" | minify | fingerprint }}
+<script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" data-url="{{ $m.url }}" data-site="{{ $m.site_id }}"></script>
+{{- end }}
+{{- end }}
+{{- end }}

@@ -175,3 +175,23 @@ a:hover { color: #fff; }
   .hero h1 { max-width: none; }
   .orbit { width: 44rem; height: 16rem; top: 30%; }
 }
+
+/* --- consent bar for the visitor statistics ----------------------------- */
+.stats {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem 1.2rem;
+  padding: 0.6rem 1.2rem; font-size: 0.9rem;
+  background: rgba(9, 13, 38, 0.94); color: var(--ink);
+  border-top: 1px solid var(--glow); box-shadow: 0 -6px 30px rgba(94, 230, 255, 0.18);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+.stats[hidden] { display: none; }
+.stats p { margin: 0; max-width: 46rem; }
+.stats:focus { outline: 2px solid var(--glow); outline-offset: -2px; }
+.stats-buttons { display: flex; gap: 0.6rem; }
+.stats-buttons button {
+  font: 650 0.9rem var(--sans); padding: 0.35rem 1.2rem; border-radius: 999px; cursor: pointer;
+  background: transparent; color: var(--ink); border: 1px solid var(--glow);
+}
+.stats-buttons button:hover { background: rgba(94, 230, 255, 0.12); color: #fff; }
+[data-stats-settings][hidden] { display: none; }

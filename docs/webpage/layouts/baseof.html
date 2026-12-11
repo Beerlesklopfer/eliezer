@@ -16,9 +16,11 @@
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
+  {{- partial "stats-bar.html" . }}
   {{ partial "header.html" . }}
   {{ block "main" . }}{{ end }}
   {{ partial "footer.html" . }}
+  {{- partial "matomo.html" . }}
   {{- with resources.Get "js/copy.js" | minify | fingerprint }}
   <script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer></script>
   {{- end }}

@@ -13,6 +13,12 @@ description = "Eliezer – one GPU, many models: a headless model manager for Li
 repo = "https://github.com/Beerlesklopfer/eliezer"
 branch = "main"
 
+# visitor statistics with consent, see layouts/_partials/matomo.html;
+# remove this table to switch them off
+[params.matomo]
+url = "https://stats.forgeiec.io/"
+site_id = "8"
+
 [markup.highlight]
 codeFences = false
 
