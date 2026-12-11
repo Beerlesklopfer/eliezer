@@ -4,6 +4,17 @@
 (function () {
   'use strict';
 
+  // The texts come in the language of the page, from the script tag (layouts/baseof.html).
+  var data = (document.currentScript || {}).dataset || {};
+  var say = {
+    copy: data.copy || 'Copy',
+    copyLabel: data.copyLabel || 'Copy code to the clipboard',
+    copied: data.copied || 'Copied',
+    copiedStatus: data.copiedStatus || 'Code copied',
+    notCopied: data.notCopied || 'Not copied',
+    notCopiedStatus: data.notCopiedStatus || 'Copying failed – please select the text by hand'
+  };
+
   function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
       return navigator.clipboard.writeText(text);
@@ -33,8 +44,8 @@
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'kopieren';
-    btn.textContent = 'Copy';
-    btn.setAttribute('aria-label', 'Copy code to the clipboard');
+    btn.textContent = say.copy;
+    btn.setAttribute('aria-label', say.copyLabel);
     var status = document.createElement('span');
     status.className = 'sr-status';
     status.setAttribute('role', 'status');
@@ -46,15 +57,15 @@
       var code = pre.querySelector('code') || pre;
       var text = code.textContent.replace(/\n$/, '');
       copyText(text).then(function () {
-        btn.textContent = 'Copied';
-        status.textContent = 'Code copied';
+        btn.textContent = say.copied;
+        status.textContent = say.copiedStatus;
       }, function () {
-        btn.textContent = 'Not copied';
-        status.textContent = 'Copying failed – please select the text by hand';
+        btn.textContent = say.notCopied;
+        status.textContent = say.notCopiedStatus;
       }).then(function () {
         clearTimeout(timer);
         timer = setTimeout(function () {
-          btn.textContent = 'Copy';
+          btn.textContent = say.copy;
           status.textContent = '';
         }, 2000);
       });

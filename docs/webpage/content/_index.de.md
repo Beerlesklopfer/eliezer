@@ -1,0 +1,98 @@
+---
+title: "Eliezer"
+---
+
+## Das Problem {#problem}
+
+Ein Heimserver hat meist eine GPU mit 16 oder 24 GB Speicher. Ein Chat-Modell, ein Bildmodell, eine Spracherkennung und eine Sprachausgabe passen nicht alle gleichzeitig hinein, und ein Desktop-Programm mit Fenster taugt wenig als Dienst im Keller.
+
+Eliezer behandelt den GPU-Speicher als Budget. Er weiß, wie viel Speicher jedes Modell braucht, misst, was die Karte wirklich belegt, verdrängt untätige Modelle nach Priorität, stellt Anfragen in eine Warteschlange, die warten müssen, und verschiebt Sprachmodelle auf die CPU, solange ein Bildmodell die GPU nutzt. Er entstand als Ersatz für LM Studio als Modellserver des selbst betriebenen Familien-KI-Systems [MultiGPT](https://github.com/Beerlesklopfer/multi-gpt) und arbeitet mit jedem Client, der diese Schnittstellen spricht – zum Beispiel [ElageR](https://elager.bernau.family/), der Elektronik-Lagerverwaltung, oder Claude Code mit lokalen Modellen.
+
+Der Name stammt von Eliezer, dem Knecht Abrahams, der dessen Haushalt verwaltete und seine Aufträge ausführte.
+
+## Was es bietet {#serves}
+
+| Art | Endpunkt | Kommandozeile |
+|---|---|---|
+| Chat, Vervollständigung, Embeddings, Bildverstehen | `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/messages` | `eliezer run` |
+| Bilder erzeugen und bearbeiten | `/v1/images/generations`, `/v1/images/edits` | – |
+| Musik aus Liedtext und Beschreibung | `/v1/audio/speech` mit einem Musikmodell | – |
+| Sprachausgabe, Stimmklonen, Streaming | `/v1/audio/speech`, `/v1/audio/voices` | `eliezer speak`, `eliezer voices` |
+| Spracherkennung | `/v1/audio/transcriptions` | `eliezer transcribe` |
+| Modelle und Speicher | `/v1/models`, `/api/v1/models/…`, `/api/v1/status` | `ls`, `ps`, `load`, `unload`, `status` |
+| Modelle von Hugging Face | `/api/v1/hub/…`, `/api/v1/models/download` | `search`, `get`, `download` |
+
+Eliezer spricht die Anthropic Messages API ebenso wie die OpenAI-API, und seine Verwaltungs-API hat die Form von LM Studio 0.4, sodass bestehende Anbindungen weiter funktionieren. Die vollständige Schnittstelle (englisch): [API-Referenz](https://github.com/Beerlesklopfer/eliezer/wiki/API).
+
+## Wie es arbeitet {#how}
+
+- **Ein Zustandsverwalter.** Eine einzige Supervisor-Task ändert den Zustand; die HTTP-Handler schicken ihr Nachrichten. Alle Entscheidungen – was passt, was verdrängt wird, was wartet – sind reine Funktionen ohne Ein- und Ausgabe und werden ohne GPU getestet.
+- **Speicherangaben, denen man trauen kann.** Der Bedarf jedes Modells (Gewichte, KV-Cache für den gewählten Kontext und die Parallelität, Bildprojektor) wird aus dem GGUF-Header berechnet; der nach einem Laden gemessene Verbrauch gilt beim nächsten Mal vorrangig.
+- **Die passende Engine für jede Art.** Sprachmodelle laufen im Prozess über llama.cpp. [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), [audio.cpp](https://github.com/0xShug0/audio.cpp) und [whisper.cpp](https://github.com/ggml-org/whisper.cpp) laufen als Kindprozesse – ohne Shell gestartet, mit geleerter Umgebung und bei Untätigkeit wieder beendet.
+- **GPU-Vorrang.** Solange ein Diffusionsmodell geladen ist oder wartet, weichen Sprachmodelle mit `device = "auto"` auf die CPU aus, statt es zu verdrängen. Spracherkennung, Sprachausgabe und Musik behalten diesen Vorrang nur, solange sie benutzt werden: Zwei Minuten nach ihrem letzten Auftrag geben sie die GPU zurück, damit ein Sprachdialog das Sprachmodell nicht bei jedem Wechsel neu lädt. Ein Sprachmodell auf der CPU zieht mit seiner nächsten Anfrage zurück auf die GPU, sobald dort nichts mehr Vorrang hat.
+- **Modelle, größer als die Karte.** Bei Mixture-of-Experts-Modellen hält `cpu_moe_layers` die Experten-Gewichte der ersten Schichten im Arbeitsspeicher und den Rest auf der GPU; so läuft Qwen4 35B-A3B (23,7 GB) auf einer 24-GB-Karte. Der Anteil im Arbeitsspeicher zählt wie alles andere gegen das RAM-Budget.
+- **Audio als Datenstrom.** Lange Texte werden abschnittsweise gelesen und als WAV, PCM oder MP3 gestreamt; die Wiedergabe beginnt, bevor der Text fertig ist.
+
+```bash
+echo "Guten Morgen" | eliezer say --file - --voice anna | play -t wav -
+eliezer speak --file kapitel.txt --voice anna --format mp3 -o kapitel.mp3
+eliezer transcribe ~/Audio --recursive --out ~/Texte --language de
+```
+
+## Gemessen auf echter Hardware {#measured}
+
+Ein Rechner mit einer AMD Radeon RX 7900 XTX (24 GB, ROCm), geprüft über die Endpunkte des Dienstes selbst. Die Umstände jeder Messung (englisch): [Status-Log](https://github.com/Beerlesklopfer/eliezer/wiki/Status).
+
+| Aufgabe | Modell | Ergebnis |
+|---|---|---|
+| Sprachmodell laden, antworten, entladen | Mistral | 1,53 s, 0,37 s, 0,03 s |
+| Eine gescannte Rechnung lesen (Bildverstehen) | olmOCR 2 7B, Qwen3.8 27B, Gemma 4 26B | alle drei lasen Rechnungsnummer und Summe richtig |
+| Sprachmodell auf der CPU, während ein Bildmodell die GPU belegt | Mistral | Antwort in 3 s, das Bildmodell blieb geladen |
+| Mixture-of-Experts-Modell größer als die Karte, Experten von 8 Schichten im RAM | Qwen4 35B-A3B UD-Q4_K_M | in 5,2 s geladen, etwa 55 Tokens/s, 21,3 GB auf der GPU |
+| Ein Bild zeichnen, 20 Schritte | Qwen Image 2.1 Q4_K_M | 13 s bei 512×512, etwa 80 s bei 1024×1024 |
+| Ein Lied komponieren | MiniMax Music 3 Q4_0 | 30 s Musik in 2 min 32 s |
+| Einen Text mit geklonter Stimme vorlesen | Chatterbox Q8_0 | 5 min 45 s Audio in 94 s, erster Ton nach 0,9 s |
+| Eine deutsche Aufnahme transkribieren | Whisper large-v3-turbo | 53 min 48 s in 49 bis 53 s, etwa 60-fache Echtzeit |
+| Text → Sprache → Text, 1 504 Wörter | Chatterbox + Whisper | Wortfehlerrate 0,8 % bis 1,9 % |
+
+## Sicher als Dienst {#security}
+
+- **Positivliste.** Geladen wird nur, was in der Konfiguration steht. Modellnamen in Anfragen sind Schlüssel aus dieser Liste, nie Pfade; kein Wert aus einer Anfrage erreicht ungeprüft eine Kommandozeile oder eine Shell.
+- **Geheimnisse bleiben geheim.** API-Schlüssel und das Hugging-Face-Token liegen in Dateien mit Modus 0600 oder in der Umgebung – nie in Logs, Fehlermeldungen oder in Prozessargumenten, die `ps` zeigt.
+- **Kontrollierte Downloads.** Nur aus erlaubten Repositories, auf einen Commit festgelegt und gegen SHA-256 geprüft. Abgebrochene Downloads werden fortgesetzt.
+- **Kein stilles Hängen.** Eine Anfrage, bei der das Modell 15 Minuten (einstellbar) keinen Fortschritt macht, endet mit 504 `stalled`, statt den Client endlos warten zu lassen; lange Prompts und Anfragen, die hinter laufenden warten, gelten nicht als hängend.
+- **Tests ohne Hardware.** Mehr als 400 Tests laufen ohne Netz und ohne GPU, gegen Stellvertreter-Backends, die die echten nachahmen – samt ihrer Fehler.
+
+## Ausprobieren {#try}
+
+Eliezer gibt es als Debian-Paket mit mitgelieferter ROCm-Laufzeit und Hilfsprogrammen oder aus dem Quellcode mit Cargo gebaut. Die Modell-Laufzeit wird beim Bauen gewählt: `rocm`, `cuda`, `vulkan` oder `cpu`. Fertige Downloads gibt es noch nicht; das Paket bauen Sie auf Ihrem eigenen Rechner. Ein Container-Image mit Compose-Dateien für Docker und Podman gibt es ebenfalls, es enthält aber noch keine Modell-Laufzeit.
+
+Debian-Paket:
+
+```bash
+git clone https://github.com/Beerlesklopfer/eliezer.git
+cd eliezer
+scripts/build-deb.sh
+sudo apt install ./target/debian/eliezer_*_amd64.deb
+```
+
+Erste Schritte:
+
+```bash
+sudo eliezer --config /etc/eliezer/config.toml --import ~/.lmstudio/models --dry-run
+sudo eliezer --new-key --name multigpt --save
+eliezer search "qwen3 coder" --task llm --details
+eliezer load qwen/qwen3-coder-30b --context 32768 --parallel 2
+eliezer run qwen/qwen3-coder-30b "Erkläre Mutexe in zwei Sätzen" --stats
+eliezer ps
+```
+
+Voraussetzungen, der systemd-Dienst, Container, GPU-Zugriff und Schlüssel (englisch): [Installationsanleitung](https://github.com/Beerlesklopfer/eliezer/blob/main/INSTALL.MD).
+
+## Stand und Mithilfe {#status}
+
+Version 0.6.0, entwickelt seit Oktober 2026. Alles in den Tabellen oben ist umgesetzt und wurde live geprüft – auf einer AMD-Karte. CUDA-Builds und die NVML-Messung gibt es, sie liefen aber noch nie auf einer echten NVIDIA-Karte.
+
+**Wenn Sie eine NVIDIA-Karte oder eine andere AMD-Generation haben oder den Vulkan- oder CPU-Build ausprobieren möchten:** Ein halbstündiger Test und wie Sie das Ergebnis melden, steht (englisch) in [TESTING.md](https://github.com/Beerlesklopfer/eliezer/blob/main/TESTING.md).
+
+Kein Ziel sind Cluster, Benutzerverwaltung, Abrechnung oder eine Weboberfläche. Rechte und Abrechnung gehören zum Client; Eliezer führt aus und meldet Fakten.

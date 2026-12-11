@@ -2,14 +2,29 @@
 # to https://eliezer.bernau.family/. Local preview:
 #   hugo server --source docs/webpage
 baseURL = "https://eliezer.bernau.family/"
-locale = "en"
 defaultContentLanguage = "en"
+defaultContentLanguageInSubdir = false
 title = "Eliezer"
 disableKinds = ["taxonomy", "term", "RSS", "section"]
 enableRobotsTXT = true
 
-[params]
+# English at /, German at /de/. Page texts: content/*.md and content/*.de.md;
+# texts of the layouts: i18n/en.toml and i18n/de.toml.
+[languages.en]
+locale = "en"
+label = "English"
+weight = 1
+[languages.en.params]
 description = "Eliezer – one GPU, many models: a headless model manager for Linux that serves local language, vision, image, music and speech models behind OpenAI- and Anthropic-compatible APIs. Rust, GPL-3.0."
+
+[languages.de]
+locale = "de"
+label = "Deutsch"
+weight = 2
+[languages.de.params]
+description = "Eliezer – eine GPU, viele Modelle: ein Modellverwalter ohne Oberfläche für Linux, der lokale Sprachmodelle, Bildverstehen, Bilderzeugung, Musik, Sprachausgabe und Spracherkennung hinter OpenAI- und Anthropic-kompatiblen Schnittstellen bereitstellt. Rust, GPL-3.0."
+
+[params]
 repo = "https://github.com/Beerlesklopfer/eliezer"
 branch = "main"
 

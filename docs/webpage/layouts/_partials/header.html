@@ -1,15 +1,25 @@
-<header class="top" lang="en">
-  <a class="brand" href="{{ "" | relURL }}">
+<header class="top" lang="{{ site.Language.Lang }}">
+  <a class="brand" href="{{ "" | relLangURL }}">
     <img src="{{ "favicon.svg" | relURL }}" width="28" height="28" alt="">
     <span>Eliezer</span>
   </a>
-  <nav aria-label="Main">
+  <nav aria-label="{{ T "navLabel" }}">
     <ul>
-      <li><a href="{{ "" | relURL }}#serves">What it serves</a></li>
-      <li><a href="{{ "" | relURL }}#how">How it works</a></li>
-      <li><a href="{{ "" | relURL }}#measured">Measured</a></li>
-      <li><a href="{{ "" | relURL }}#try">Try it</a></li>
-      <li><a href="{{ site.Params.repo }}">Source</a></li>
+      <li><a href="{{ "" | relLangURL }}#serves">{{ T "navServes" }}</a></li>
+      <li><a href="{{ "" | relLangURL }}#how">{{ T "navHow" }}</a></li>
+      <li><a href="{{ "" | relLangURL }}#measured">{{ T "navMeasured" }}</a></li>
+      <li><a href="{{ "" | relLangURL }}#try">{{ T "navTry" }}</a></li>
+      <li><a href="{{ site.Params.repo }}">{{ T "navSource" }}</a></li>
+      {{- /* The other language: this page's translation, else that language's start page. */}}
+      {{- range hugo.Sites }}
+      {{- if ne .Language.Lang site.Language.Lang }}
+      {{- $lang := .Language.Lang }}
+      {{- $href := "" }}
+      {{- range $.Translations }}{{ if eq .Language.Lang $lang }}{{ $href = .RelPermalink }}{{ end }}{{ end }}
+      {{- if not $href }}{{ $href = cond (eq $lang "en") ("" | relURL) (printf "%s/" $lang | relURL) }}{{ end }}
+      <li><a class="lang" href="{{ $href }}" hreflang="{{ $lang }}" lang="{{ $lang }}">{{ $lang | upper }}<span class="visually-hidden"> – {{ .Language.Label }}</span></a></li>
+      {{- end }}
+      {{- end }}
     </ul>
   </nav>
 </header>

@@ -1,24 +1,25 @@
-<footer class="foot" lang="en">
+<footer class="foot" lang="{{ site.Language.Lang }}">
   <div class="wrap">
     <p>
-      Eliezer is free software under the
+      {{ T "footLicense" }}
       <a href="{{ site.Params.repo }}/blob/{{ site.Params.branch }}/LICENSE">GNU General Public License v3.0</a>.
-      Bundled third-party components and their licenses:
+      {{ T "footThirdParty" }}
       <a href="{{ site.Params.repo }}/wiki/Dependencies">Dependencies</a>.
     </p>
+    {{- /* The legal page exists in German only, at /impressum/ for both languages. */}}
     <ul class="foot-links">
-      <li><a href="{{ site.Params.repo }}">Source on GitHub</a></li>
-      <li><a href="{{ site.Params.repo }}/issues">Report a problem</a></li>
-      <li><a href="{{ site.Params.repo }}/blob/{{ site.Params.branch }}/TESTING.md">Help test on your GPU</a></li>
+      <li><a href="{{ site.Params.repo }}">{{ T "footSource" }}</a></li>
+      <li><a href="{{ site.Params.repo }}/issues">{{ T "footIssues" }}</a></li>
+      <li><a href="{{ site.Params.repo }}/blob/{{ site.Params.branch }}/TESTING.md">{{ T "footTesting" }}</a></li>
       <li><a href="{{ "impressum/" | relURL }}" hreflang="de">Impressum</a></li>
       <li><a href="{{ "impressum/#datenschutz" | relURL }}" hreflang="de">Datenschutz</a></li>
     </ul>
     {{- if site.Params.matomo }}
-    <p class="quiet">Visitor statistics with Matomo only with your consent, on our own server in the EU.
-      <a href="{{ "impressum/#matomo" | relURL }}" hreflang="de">Privacy (German)</a>
-      <a href="{{ "impressum/#matomo" | relURL }}" data-stats-settings hidden>Change statistics settings</a></p>
+    <p class="quiet">{{ T "footStats" }}
+      <a href="{{ "impressum/#matomo" | relURL }}" hreflang="de">{{ T "footPrivacy" }}</a>
+      <a href="{{ "impressum/#matomo" | relURL }}" data-stats-settings hidden>{{ T "footStatsSettings" }}</a></p>
     {{- else }}
-    <p class="quiet">This site sets no cookies, counts no visits and loads nothing from other servers.</p>
+    <p class="quiet">{{ T "footNoStats" }}</p>
     {{- end }}
   </div>
 </footer>

@@ -1,6 +1,6 @@
 {{ define "main" }}
 <main id="content" class="wrap page">
-  <h1>Page not found</h1>
-  <p>There is nothing at this address. Go to the <a href="{{ "" | relURL }}">start page</a> or to the <a href="{{ site.Params.repo }}">source on GitHub</a>.</p>
+  <h1>{{ T "notFoundTitle" }}</h1>
+  <p>{{ printf (T "notFoundText") ("" | relLangURL) site.Params.repo | safeHTML }}</p>
 </main>
 {{ end }}

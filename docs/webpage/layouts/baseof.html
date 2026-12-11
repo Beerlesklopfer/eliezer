@@ -3,26 +3,37 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ if .IsHome }}{{ site.Title }} – one GPU, many models{{ else }}{{ .Title }} – {{ site.Title }}{{ end }}</title>
+  <title>{{ if .IsHome }}{{ site.Title }} – {{ T "tagline" }}{{ else if eq .Kind "404" }}{{ T "notFoundTitle" }} – {{ site.Title }}{{ else }}{{ .Title }} – {{ site.Title }}{{ end }}</title>
   <meta name="description" content="{{ site.Params.description }}">
   <link rel="icon" href="{{ "favicon.svg" | relURL }}" type="image/svg+xml">
   {{- with resources.Get "css/main.css" | minify | fingerprint }}
   <link rel="stylesheet" href="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}">
   {{- end }}
-  <meta property="og:title" content="{{ if .IsHome }}{{ site.Title }} – one GPU, many models{{ else }}{{ .Title }}{{ end }}">
+  <meta property="og:title" content="{{ if .IsHome }}{{ site.Title }} – {{ T "tagline" }}{{ else }}{{ .Title }}{{ end }}">
   <meta property="og:description" content="{{ site.Params.description }}">
   <meta property="og:url" content="{{ .Permalink }}">
   <link rel="canonical" href="{{ .Permalink }}">
+  {{- if and .IsTranslated (ne .Kind "404") }}
+  {{- range .AllTranslations }}
+  <link rel="alternate" hreflang="{{ .Language.Lang }}" href="{{ .Permalink }}">
+  {{- end }}
+  {{- range .AllTranslations }}{{ if eq .Language.Lang "en" }}
+  <link rel="alternate" hreflang="x-default" href="{{ .Permalink }}">
+  {{- end }}{{ end }}
+  {{- end }}
 </head>
 <body>
-  <a class="skip" href="#content">Skip to content</a>
+  <a class="skip" href="#content">{{ T "skip" }}</a>
   {{- partial "stats-bar.html" . }}
   {{ partial "header.html" . }}
   {{ block "main" . }}{{ end }}
   {{ partial "footer.html" . }}
   {{- partial "matomo.html" . }}
   {{- with resources.Get "js/copy.js" | minify | fingerprint }}
-  <script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer></script>
+  <script src="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}" defer
+    data-copy="{{ T "copy" }}" data-copy-label="{{ T "copyLabel" }}" data-copied="{{ T "copied" }}"
+    data-copied-status="{{ T "copiedStatus" }}" data-not-copied="{{ T "notCopied" }}"
+    data-not-copied-status="{{ T "notCopiedStatus" }}"></script>
   {{- end }}
 </body>
 </html>
