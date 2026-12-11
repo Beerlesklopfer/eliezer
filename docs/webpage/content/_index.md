@@ -29,7 +29,8 @@ It speaks the Anthropic Messages API as well as the OpenAI API, and its manageme
 - **One state owner.** A single supervisor task changes the state; HTTP handlers send it messages. All decisions – what fits, what to evict, what waits – are pure functions without I/O, tested without a GPU.
 - **Memory you can trust.** Each model's needs (weights, KV cache for the chosen context and parallelism, image projector) are computed from the GGUF header; the usage measured after a load takes precedence next time.
 - **The right engine for each kind.** Language models run in the process through llama.cpp. [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), [audio.cpp](https://github.com/0xShug0/audio.cpp) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) run as child processes – started without a shell, with a cleared environment, stopped again when idle.
-- **GPU priority.** While an image model is loaded or waiting, language models set to `device = "auto"` move to the CPU instead of evicting it, and come back when the GPU is free.
+- **GPU priority.** While a diffusion model is loaded or waiting, language models set to `device = "auto"` move to the CPU instead of evicting it. Speech recognition, speech synthesis and music models keep that priority only while they are in use: two minutes after their last job they give the GPU back, so a voice conversation does not reload the language model on every turn. A language model on the CPU moves back to the GPU with its next request once nothing has priority there.
+- **Models larger than the card.** For mixture-of-experts models, `cpu_moe_layers` keeps the expert weights of the first layers in system memory and the rest on the GPU, so Qwen4 35B-A3B (23.7 GB) runs on a 24 GB card. The share in system memory counts against the RAM budget like everything else.
 - **Streaming audio.** Long texts are read in passages and streamed as WAV, PCM or MP3, so playback starts before the text is finished.
 
 ```bash
@@ -47,6 +48,7 @@ One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the se
 | Load, answer, unload a language model | Mistral | 1.53 s, 0.37 s, 0.03 s |
 | Read a scanned invoice (vision) | olmOCR 2 7B, Qwen3.8 27B, Gemma 4 26B | all three read invoice number and total correctly |
 | Language model on the CPU while an image model holds the GPU | Mistral | answered in 3 s, image model stayed loaded |
+| Mixture-of-experts model larger than the card, experts of 8 layers in RAM | Qwen4 35B-A3B UD-Q4_K_M | loaded in 5.2 s, about 55 tokens/s, 21.3 GB on the GPU |
 | Draw an image, 20 steps | Qwen Image 2.1 Q4_K_M | 13 s at 512×512, about 80 s at 1024×1024 |
 | Compose a song | MiniMax Music 3 Q4_0 | 30 s of music in 2 min 32 s |
 | Read a text aloud with a cloned voice | Chatterbox Q8_0 | 5 min 45 s of audio in 94 s, first sound after 0.9 s |
@@ -58,6 +60,7 @@ One machine with an AMD Radeon RX 7900 XTX (24 GB, ROCm), checked through the se
 - **Allowlist.** Only models listed in the configuration are loaded. Model names in requests are keys from that list, never paths; no request value reaches a command line or a shell unchecked.
 - **Secrets stay secret.** API keys and the Hugging Face token live in files with mode 0600 or in the environment – never in logs, error messages or process arguments visible in `ps`.
 - **Controlled downloads.** Only from allowed repositories, pinned to a commit and checked against SHA-256. Interrupted downloads resume.
+- **No silent hangs.** A request whose model makes no progress for 15 minutes (configurable) ends with 504 `stalled` instead of holding the client forever; long prompts and requests waiting behind busy ones are not mistaken for a stall.
 - **Tests without hardware.** More than 400 tests run without network and GPU, against stand-in backends that imitate the real ones, including their failures.
 
 ## Try it {#try}
