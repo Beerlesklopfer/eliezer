@@ -28,7 +28,7 @@ replaces the others and an older `eliezer` package.
 | Package | For | Contains |
 |---|---|---|
 | `eliezer-rocm` | AMD cards with the `amdgpu` kernel driver: RDNA 2 (`gfx1030`), RDNA 3 (`gfx1100`, `gfx1101`, `gfx1102`), Strix Point/Halo (`gfx1150`, `gfx1151`), RDNA 4 (`gfx1200`, `gfx1201`) | The ROCm runtime and the helper programs for images, music, speech synthesis and speech recognition; no ROCm installation needed |
-| `eliezer-cuda` | NVIDIA cards | Language, vision and embedding models; needs the NVIDIA driver and the CUDA runtime libraries |
+| `eliezer-cuda` | NVIDIA cards | Language, vision and embedding models; needs only the NVIDIA driver (the CUDA runtime is linked in) and glibc 2.39 or newer (Debian 13, Ubuntu 24.04) |
 | `eliezer-vulkan` | Any GPU with a Vulkan driver | Language, vision and embedding models; never checked on real hardware |
 | `eliezer-cpu` | No GPU | Language, vision and embedding models on the CPU |
 

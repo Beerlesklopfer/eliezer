@@ -110,7 +110,9 @@ features = ["cuda"]
 provides = "eliezer"
 conflicts = "eliezer"
 replaces = "eliezer"
-depends = "$auto, adduser, libstdc++6"
+# libcuda.so.1 comes from the NVIDIA driver, which dpkg-shlibdeps cannot see, so it also
+# misses the glibc version; the CUDA runtime and cuBLAS are linked in statically.
+depends = "$auto, adduser, libc6 (>= 2.39), libstdc++6"
 
 [package.metadata.deb.variants.cpu]
 name = "eliezer-cpu"
