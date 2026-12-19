@@ -218,6 +218,13 @@ fn error(error: Error, anth: bool) -> Response {
             };
             (409, "insufficient_memory", message)
         }
+        Error::BlockedByPinned(key) => (
+            409,
+            "blocked_by_pinned_model",
+            format!(
+                "The pinned model {key} holds the GPU, and this model cannot share it with an image model; unpin {key} in the configuration or unload it"
+            ),
+        ),
         Error::QueueFull | Error::Timeout => (
             if anth { 529 } else { 503 },
             "overloaded",

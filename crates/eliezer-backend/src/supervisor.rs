@@ -6,14 +6,14 @@ use crate::{
 use eliezer_core::{
     config::DevicePolicy,
     scheduler::{
-        Clock, Instance, Place, Plan, Queue, Queued, State, choose_place, idle_candidates,
-        image_priority, plan_load,
+        Clock, Instance, Place, Plan, Queue, Queued, State, blocked_by, choose_place,
+        free_after_eviction, idle_candidates, image_priority, plan_load,
     },
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     UnknownModel,
     InvalidLoad,
@@ -24,6 +24,8 @@ pub enum Error {
         free: u64,
         place: Place,
     },
+    /// The model needs the GPU alone (or the GPU holds an image model), and this pinned model holds it.
+    BlockedByPinned(String),
     QueueFull,
     Timeout,
     Busy,
@@ -699,14 +701,20 @@ impl Actor {
             .iter()
             .filter(held)
             .fold(beside, |sum, i| sum.saturating_add(i.bytes));
-        let plan = plan_load(&pool, request, budget.saturating_sub(leases));
-        // Free is what remains beside pinned or busy models.
-        let fixed = pool
-            .iter()
-            .filter(held)
-            .filter(|i| i.pinned || i.in_flight > 0 || i.state != State::Loaded)
-            .fold(beside, |sum, i| sum.saturating_add(i.bytes));
-        (plan, budget.saturating_sub(fixed))
+        let free = budget.saturating_sub(leases);
+        let plan = plan_load(&pool, request, free);
+        // Free is what the request could have: the free memory and what the idle models it may evict hold.
+        (plan, free_after_eviction(&pool, request, free))
+    }
+    /// The pinned model on the GPU that this request may not share it with, if any.
+    fn gpu_blocker(&self, request: &Instance) -> Option<String> {
+        let pool: Vec<Instance> = self
+            .entries
+            .values()
+            .filter(|e| e.place == Place::Gpu)
+            .map(|e| e.model.instance.clone())
+            .collect();
+        blocked_by(&pool, request).map(str::to_owned)
     }
     /// Whether an idle language model left to `auto` that runs on the CPU should move to the GPU: no model has
     /// priority there any more (a speech model's grace period is over), and it fits there as it is or after evicting
@@ -811,6 +819,7 @@ impl Actor {
             let state = entry.model.instance.state;
             let mut keep = true;
             let mut shortage = (pending.spec.bytes, 0, Place::Gpu);
+            let mut blocker: Option<String> = None;
             if self.unload.contains_key(&key) {
                 // An explicit unload takes precedence over new requests.
             } else if state == State::Loaded && self.moves_to_gpu(&key, &pending.spec) {
@@ -890,6 +899,10 @@ impl Actor {
                     Plan::Reject => {
                         keep = false;
                         let refused = outcome.1;
+                        blocker = match refused.place {
+                            Place::Gpu => self.gpu_blocker(&request),
+                            Place::Cpu => None,
+                        };
                         shortage = (refused.needed, refused.free, refused.place);
                     }
                 }
@@ -905,10 +918,13 @@ impl Actor {
                 ));
             } else {
                 let (needed, free, place) = shortage;
-                let _ = pending.reply.send(Err(Error::InsufficientMemory {
-                    needed,
-                    free,
-                    place,
+                let _ = pending.reply.send(Err(match blocker {
+                    Some(key) => Error::BlockedByPinned(key),
+                    None => Error::InsufficientMemory {
+                        needed,
+                        free,
+                        place,
+                    },
                 }));
             }
         }
@@ -1005,7 +1021,7 @@ impl Actor {
                         .is_some_and(|e| e.model.instance.state == State::Failed)
                     {
                         for item in self.queue.remove_if(|i| i.value.spec.model == key) {
-                            let _ = item.value.reply.send(Err(failure));
+                            let _ = item.value.reply.send(Err(failure.clone()));
                         }
                     }
                     if self.unload.contains_key(&key) {

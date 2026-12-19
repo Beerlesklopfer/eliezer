@@ -381,7 +381,10 @@ Missing fields are allowed; wrong types are not.
 "echo_load_config": true}` (only `model` is required) → 200 `{"type":"llm","instance_id":"<key>",
 "load_time_seconds":12.3,"status":"loaded","load_config":{"context_length":32768,"parallel":1}}`.
 If memory is insufficient even after permitted eviction, it answers 409 with `type = "insufficient_memory"`
-and a message "not enough memory: needs X GB, free Y GB" (MultiGPT shows it to the user).
+and a message "not enough memory: needs X GB, free Y GB" (MultiGPT shows it to the user); Y is the free memory plus
+what the idle models it may evict hold, so it is always less than X. If instead a pinned model holds the GPU that the
+model may not share with it (one of the two is an image model), it answers 409 with
+`type = "blocked_by_pinned_model"` and names the pinned model.
 The call returns only when the model is ready to answer (or fails).
 If a call with a different context length loads a model that is already loaded, it is reloaded.
 **No TTL in the body:** Eliezer handles idle unloading itself (`idle_unload_secs`); MultiGPT sends none.
@@ -695,7 +698,8 @@ States per model: `unloaded → loading → loaded → unloading → unloaded`, 
 `UnloadCmd(model)`, `ConfigReload`.
 
 **Planner (`plan_load`)** – pure function: input state, measured free memory, request;
-output `Load`, `LoadAfterUnload(Vec<Key>)`, `Wait` or `Reject(insufficient_memory)`:
+output `Load`, `LoadAfterUnload(Vec<Key>)`, `Wait` or `Reject` (`insufficient_memory`, or
+`blocked_by_pinned_model` when `blocked_by` names a pinned model the request may not share the GPU with):
 
 1. If the model fits into the free budget (`budget − sum of leases`) → load.
 2. Otherwise candidates for unloading: instances with `in_flight == 0` that are **not pinned**
@@ -705,6 +709,8 @@ output `Load`, `LoadAfterUnload(Vec<Key>)`, `Wait` or `Reject(insufficient_memor
    evictor that is currently working (`in_flight > 0`), then `Wait` (up to `queue_wait_secs`), otherwise `Reject`.
 4. Image models (`kind = "image"`) run **exclusively**: they evict all language models without a running request;
    afterwards the most recently used language model is not automatically reloaded (it loads on the next request).
+   A conflicting model that is still loading leads to `Wait` (it can be evicted once loaded); only a pinned one leads
+   to `Reject`.
 
 **Queue:** FIFO per model, fair across models (round-robin), at most `queue_max`. Jobs are
 **batched**: as long as requests for the loaded model are waiting, no switch happens (no ping-pong between
