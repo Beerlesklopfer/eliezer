@@ -98,7 +98,7 @@ export ELIEZER_API_KEY=...   # only if the service has API keys; never on the co
 python3 -I tests/m6/switch-check.py http://127.0.0.1:1234 <language model key> <image model key> | tee switch-check.txt
 ```
 
-It sends the same prompt (temperature 0, fixed seed) three times two: with the language model alone on the GPU, while an
+It sends the same prompt (temperature 0, fixed seed) twice in each of three phases: with the language model alone on the GPU, while an
 image is drawn and the language model answers on the CPU, and after the image model is unloaded and the language model
 has moved back. For each answer it prints the device, the context, the time to the first token and the tokens per
 second, then what each switch cost and `PASS`, `FAIL`, or `INCONCLUSIVE` when another client's model kept the language
