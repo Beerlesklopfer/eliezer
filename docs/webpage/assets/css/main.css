@@ -104,6 +104,7 @@ a:hover { color: #fff; }
 .button:hover { color: #07102a; box-shadow: 0 0 34px rgba(94, 230, 255, 0.6); }
 .quiet-button { background: transparent; color: var(--ink); border: 1px solid var(--line); box-shadow: none; }
 .quiet-button:hover { color: #fff; border-color: var(--glow); box-shadow: 0 0 18px rgba(94, 230, 255, 0.25); }
+.verified { margin: 1rem 0 0; font-size: 0.9rem; color: var(--muted); letter-spacing: 0.02em; }
 
 /* the payload bay: GPU and CPU as gauges of a budget */
 .ledger {
