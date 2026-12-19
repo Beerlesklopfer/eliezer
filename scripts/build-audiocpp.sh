@@ -21,7 +21,8 @@ esac
 dir=target/audiocpp
 src=$dir/src
 binary=$src/build/linux-hip-release/bin/audiocpp_server
-stamp=$dir/built-$commit-$(printf %s "$models" | tr , +)
+# The stamp names the GPU architectures too: a build for other architectures must not reuse this one.
+stamp=$dir/built-$commit-$(printf %s "$models" | tr , +)-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')
 
 if [ "${1:-}" = --rebuild ]; then rm -rf "$src/build" "$stamp"; fi
 if [ -x "$binary" ] && [ -e "$stamp" ]; then echo "$binary"; exit 0; fi

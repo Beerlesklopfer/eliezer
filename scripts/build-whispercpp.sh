@@ -16,7 +16,8 @@ rocm="${ROCM_PATH:-/opt/rocm}"
 dir=target/whispercpp
 src=$dir/src
 binary=$src/build/bin/whisper-server
-stamp=$dir/built-$commit-static
+# The stamp names the GPU architectures too: a build for other architectures must not reuse this one.
+stamp=$dir/built-$commit-static-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')
 
 if [ "${1:-}" = --rebuild ]; then rm -rf "$src/build" "$stamp"; fi
 if [ -x "$binary" ] && [ -e "$stamp" ]; then echo "$binary"; exit 0; fi

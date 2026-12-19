@@ -38,6 +38,13 @@ if [ "$variant" = rocm ]; then
         AMDGPU_TARGETS=$(rocminfo 2>/dev/null | grep -o -m1 'gfx[0-9a-f]*' || true)
         [ -n "$AMDGPU_TARGETS" ] && export AMDGPU_TARGETS && echo "GPU architecture: $AMDGPU_TARGETS"
     fi
+    # llama.cpp (built by llama-cpp-sys-2 through CMake) compiles for the architectures in HIPARCHS, which initialises
+    # CMAKE_HIP_ARCHITECTURES; without it CMake picks the installed card only. The sys crate does not rebuild when
+    # HIPARCHS changes, so a build for other architectures needs its own CARGO_TARGET_DIR (scripts/release.sh does that).
+    if [ -n "${AMDGPU_TARGETS:-}" ] && [ -z "${HIPARCHS:-}" ]; then
+        HIPARCHS=$(echo "$AMDGPU_TARGETS" | tr ' ,' ';;')
+        export HIPARCHS
+    fi
 fi
 
 mkdir -p target/deb-assets
@@ -47,7 +54,7 @@ sed 's|/usr/local/bin/eliezer|/usr/bin/eliezer|' packaging/eliezer.service > tar
 stage=$(mktemp -d target/deb-stage.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 cargo deb -p eliezer --locked --variant "$variant" --output "$stage/" "$@"
-deb=$(find "$stage" -maxdepth 1 -name 'eliezer_*.deb' -print -quit)
+deb=$(find "$stage" -maxdepth 1 -name 'eliezer*_*.deb' -print -quit)
 [ -n "$deb" ] || { echo "No package produced in the staging directory" >&2; exit 1; }
 if [ "$variant" = rocm ]; then
     # The image runtime (sd-server), the music runtime (audiocpp_server) and the speech runtime (whisper-server)

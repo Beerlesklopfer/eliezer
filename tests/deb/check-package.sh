@@ -2,17 +2,18 @@
 # Installs the Debian package in a clean debian:trixie container (no network inside) and checks:
 # user creation, files, service not enabled, config check, service start, reload, reinstall,
 # remove (keeps config and user) and purge (removes config, keeps user and /var/lib/eliezer).
-# Usage: tests/deb/check-package.sh [path/to/eliezer_*.deb]   (needs podman and apt-get download)
+# Usage: tests/deb/check-package.sh [path/to/eliezer-rocm_*.deb]   (needs podman and apt-get download)
 set -eu
 cd "$(dirname "$0")/../.."
-deb=${1:-$(ls -t target/debian/eliezer_*.deb | head -n 1)}
+deb=${1:-$(ls -t target/debian/eliezer-rocm_*.deb | head -n 1)}
+pkg=$(dpkg-deb -f "$deb" Package)
 dl=$(mktemp -d)
 trap 'rm -rf "$dl"' EXIT
 # The minimal image lacks adduser and the libraries of the ROCm variant.
 (cd "$dl" && apt-get download adduser libelf1t64 libnuma1 >/dev/null)
 
 # The ROCm package carries its private runtime; never expose the host SDK.
-podman run --rm --network none \
+podman run --rm --network none -e PKG="$pkg" \
     -v "$(realpath "$deb"):/pkg.deb:ro" -v "$dl:/dl:ro" \
     docker.io/library/debian:trixie bash -c '
 set -eu
@@ -60,9 +61,9 @@ kill -HUP $pid; sleep 0.5
 kill -TERM $pid; wait $pid || fail "service exit code"
 grep -q config_reloaded /tmp/svc.log || fail "reload not logged"
 dpkg -i /pkg.deb >/dev/null 2>&1 || fail "reinstall"
-dpkg -r eliezer >/dev/null 2>&1
+dpkg -r "$PKG" >/dev/null 2>&1
 [ -f /etc/eliezer/config.toml ] || fail "remove must keep the config"
-dpkg -P eliezer >/dev/null 2>&1
+dpkg -P "$PKG" >/dev/null 2>&1
 [ ! -e /etc/eliezer ] || fail "purge must remove the config"
 getent passwd eliezer >/dev/null || fail "purge must keep the user"
 [ -d /var/lib/eliezer ] || fail "purge must keep the state directory"
@@ -75,7 +76,7 @@ dpkg -i /pkg.deb >/dev/null 2>&1 || fail "install over a symbolic link"
 [ -L /var/lib/eliezer ] || fail "the symbolic link must stay a link"
 [ "$(readlink /var/lib/eliezer)" = /srv/store ] || fail "the link target changed"
 [ -z "$(ls -A /srv/store)" ] || fail "the package must not write into the link target"
-dpkg -P eliezer >/dev/null 2>&1
+dpkg -P "$PKG" >/dev/null 2>&1
 [ -L /var/lib/eliezer ] || fail "purge must keep the link"
 echo "package check passed"
 '

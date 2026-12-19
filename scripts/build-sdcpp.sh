@@ -14,7 +14,8 @@ rocm="${ROCM_PATH:-/opt/rocm}"
 triplet=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo x86_64-linux-gnu)
 dir=target/sdcpp
 binary=$dir/build/bin/sd-server
-stamp=$dir/built-$commit-rpath
+# The stamp names the GPU architectures too: a build for other architectures must not reuse this one.
+stamp=$dir/built-$commit-rpath-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')
 
 if [ "${1:-}" = --rebuild ]; then rm -rf "$dir/build" "$stamp"; fi
 if [ -x "$binary" ] && [ -e "$stamp" ]; then echo "$binary"; exit 0; fi
