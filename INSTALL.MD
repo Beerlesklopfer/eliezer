@@ -260,6 +260,11 @@ replaces `eliezer`. A release (all variants, the APT repository and its signatur
 `scripts/release.sh <version>` and published with `scripts/release.sh <version> --publish`; the version is the one in
 `Cargo.toml`. The repository is signed with the key of apt.forgeiec.io (ForgeIEC APT Repository,
 `BEBD FEF8 F980 2EC5 8A90  B818 9A9C 9199 6BB8 8DB4`), whose secret part must be in the build machine's GPG keyring.
+On GitHub, the workflow `.github/workflows/release.yml` does the same for a tag `v<version>`: `cpu`, `vulkan` and `cuda`
+build on GitHub's runners, `rocm` on a self-hosted runner named in the repository variable `ROCM_RUNNER` (JSON, for
+example `["self-hosted","rocm"]`; without it the release has no ROCm package). The secret key is the secret
+`APT_SIGNING_KEY` of the environment `release` (`gh secret set APT_SIGNING_KEY --env release < key.asc`); restrict that
+environment to tags `v*`. Started by hand from the Actions tab, the workflow only builds and publishes nothing.
 For `cuda`, set `CUDACXX` when
 `nvcc` is not on the `PATH`, and `TMPDIR` to a directory on disk when `/tmp` is a small tmpfs (see
 [TESTING.md](TESTING.md)).

@@ -1,0 +1,145 @@
+# Release: a tag vX.Y.Z builds the Debian packages, signs the APT repository and publishes both as GitHub release
+# vX.Y.Z (see scripts/release.sh). The tag must match the workspace version in Cargo.toml; the user sets that.
+#
+# Variants:
+#   cpu, vulkan, cuda  on GitHub's ubuntu-24.04 runners. CUDA comes from NVIDIA's apt repository, only the parts the
+#                      build needs (nvcc, cudart, cuBLAS); CUDAARCHS sets the GPU generations built in.
+#   rocm               needs ROCm 7.2 and hours of HIP compilation for eight architectures, which GitHub's runners
+#                      cannot hold; it runs on a self-hosted runner named in the repository variable ROCM_RUNNER, as
+#                      JSON (e.g. ["self-hosted","rocm"]). Without that variable the release has no ROCm package.
+#
+# Signing: the secret APT_SIGNING_KEY (ASCII-armoured secret key of "ForgeIEC APT Repository") of the environment
+# `release`; only the publish job sees it. Restrict that environment to tags v* in the repository settings.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  # A trial run from the Actions tab: builds the packages of the workspace version, publishes nothing.
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          set -euo pipefail
+          workspace=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "version=$workspace" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag=${GITHUB_REF_NAME#v}
+          if [ "$tag" != "$workspace" ]; then
+            echo "::error::Tag v$tag does not match the workspace version $workspace in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: true
+      matrix:
+        variant: [cpu, vulkan, cuda]
+    env:
+      CUDA_PACKAGES: "13-2"
+      CUDAARCHS: "75-virtual;80-virtual;86-real;89-real;120-real"
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cmake ninja-build pkg-config libclang-dev dpkg-dev
+          cargo install cargo-deb --locked
+      - name: Vulkan SDK parts
+        if: matrix.variant == 'vulkan'
+        run: sudo apt-get install -y -q libvulkan-dev glslc
+      - name: CUDA toolkit parts
+        if: matrix.variant == 'cuda'
+        run: |
+          set -euo pipefail
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -q
+          sudo apt-get install -y -q cuda-nvcc-$CUDA_PACKAGES cuda-cudart-dev-$CUDA_PACKAGES \
+            libcublas-dev-$CUDA_PACKAGES cuda-driver-dev-$CUDA_PACKAGES
+          cuda=/usr/local/cuda-${CUDA_PACKAGES/-/.}
+          echo "CUDACXX=$cuda/bin/nvcc" >> "$GITHUB_ENV"
+          echo "CUDA_PATH=$cuda" >> "$GITHUB_ENV"
+      - name: Build the package
+        run: |
+          mkdir -p target/tmp
+          TMPDIR=$PWD/target/tmp scripts/release.sh "${{ needs.version.outputs.version }}" --build ${{ matrix.variant }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.variant }}
+          path: target/release/${{ needs.version.outputs.version }}/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  build-rocm:
+    needs: version
+    if: vars.ROCM_RUNNER != ''
+    runs-on: ${{ fromJSON(vars.ROCM_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the package
+        run: |
+          command -v cargo-deb >/dev/null || cargo install cargo-deb --locked
+          mkdir -p target/tmp
+          TMPDIR=$PWD/target/tmp scripts/release.sh "${{ needs.version.outputs.version }}" --build rocm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-rocm
+          path: target/release/${{ needs.version.outputs.version }}/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [version, build, build-rocm]
+    if: >-
+      always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.version.result == 'success' && needs.build.result == 'success' &&
+      (needs.build-rocm.result == 'success' || needs.build-rocm.result == 'skipped')
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: target/release/${{ needs.version.outputs.version }}
+      - name: Import the signing key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$APT_SIGNING_KEY" ] || { echo "::error::Secret APT_SIGNING_KEY is missing in environment release"; exit 1; }
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+      - name: Sign the repository
+        run: scripts/release.sh "${{ needs.version.outputs.version }}" --repo
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh "${{ needs.version.outputs.version }}" --publish
+      - name: Remove the key
+        if: always()
+        run: rm -rf ~/.gnupg
