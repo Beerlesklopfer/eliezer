@@ -13,9 +13,11 @@
 # apt then fetches .../releases/latest/download/./InRelease and ./<package>.deb; GitHub redirects these to
 # the assets of the newest release, and apt follows the redirect. Users add it once and get updates with apt upgrade.
 #
-# Signing: ELIEZER_SIGNING_KEY names the GPG key (fingerprint or e-mail) that signs InRelease and Release.gpg. Its
-# public part is written to docs/webpage/static/apt/eliezer-archive-keyring.gpg, which the website serves; commit it
-# when it changed. No key, no repository: an unsigned one would teach users to switch off apt's check.
+# Signing: the repository is signed with the same key as apt.forgeiec.io ("ForgeIEC APT Repository", fingerprint
+# below); its secret part must be in the local GPG keyring. ELIEZER_SIGNING_KEY names another key for tests. The
+# public key is docs/webpage/static/apt/eliezer-archive-keyring.gpg, which the website serves; the script refuses to
+# sign with a key whose public part differs from that file. No key, no repository: an unsigned one would teach users
+# to switch off apt's check.
 #
 # ROCm: the package carries the GPU code of the architectures in AMDGPU_TARGETS (default below: RDNA 2 to RDNA 4 and
 # Strix Halo/Point). Every architecture makes the package larger; GitHub allows 2 GiB per file, so the script refuses
@@ -53,9 +55,15 @@ fi
 
 variants=("$@")
 [ ${#variants[@]} -gt 0 ] || variants=(rocm cuda vulkan cpu)
-key=${ELIEZER_SIGNING_KEY:-}
-[ -n "$key" ] || { echo "ELIEZER_SIGNING_KEY is not set (the GPG key that signs the repository)." >&2; exit 1; }
-gpg --list-secret-keys "$key" >/dev/null 2>&1 || { echo "No secret GPG key '$key'." >&2; exit 1; }
+key=${ELIEZER_SIGNING_KEY:-BEBDFEF8F9802EC58A90B8189A9C91996BB88DB4}
+keyring=docs/webpage/static/apt/eliezer-archive-keyring.gpg
+gpg --list-secret-keys "$key" >/dev/null 2>&1 || { echo "No secret GPG key '$key' in the local keyring." >&2; exit 1; }
+published=$(gpg --show-keys --with-colons "$keyring" | awk -F: '$1 == "fpr" {print $10; exit}')
+signing=$(gpg --list-secret-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
+if [ -z "${ELIEZER_SIGNING_KEY:-}" ] && [ "$published" != "$signing" ]; then
+    echo "Key $signing is not the key in $keyring ($published), which users install; not signing." >&2
+    exit 1
+fi
 for tool in cargo-deb dpkg-scanpackages apt-ftparchive gpg; do
     command -v "$tool" >/dev/null || { echo "$tool is missing" >&2; exit 1; }
 done
@@ -103,8 +111,6 @@ done
     gpg --batch --yes --local-user "$key" --armor --detach-sign -o Release.gpg Release
     sha256sum ./*.deb Packages Packages.gz Release InRelease Release.gpg > SHA256SUMS
 )
-mkdir -p docs/webpage/static/apt
-gpg --export "$key" > docs/webpage/static/apt/eliezer-archive-keyring.gpg
 echo "Release $version is in $out:" >&2
 ls -l "$out" >&2
 echo "Check it, then publish with: scripts/release.sh $version --publish" >&2

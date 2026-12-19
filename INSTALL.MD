@@ -43,7 +43,9 @@ sudo apt install eliezer-rocm      # or eliezer-cuda, eliezer-vulkan, eliezer-cp
 ```
 
 The address `.../releases/latest/download` always means the newest release, so `sudo apt upgrade` brings later versions.
-The key on the website signs the repository; apt refuses packages from it that are not signed with that key. What
+The key on the website is the one that also signs apt.forgeiec.io (ForgeIEC APT Repository, fingerprint
+`BEBD FEF8 F980 2EC5 8A90  B818 9A9C 9199 6BB8 8DB4`); apt refuses packages from the repository that are not signed with
+it. What
 happens after the installation (configuration, models, starting the service) is described under
 [Debian package](#debian-package) below.
 
@@ -255,8 +257,9 @@ sudo apt install ./target/debian/eliezer-rocm_0.6.0-1_amd64.deb
 Build the distributable package with `scripts/build-deb.sh`, not a bare `cargo deb`. The packages are named after
 their variant (`eliezer-rocm`, `eliezer-cuda`, `eliezer-vulkan`, `eliezer-cpu`); each provides, conflicts with and
 replaces `eliezer`. A release (all variants, the APT repository and its signature) is built with
-`ELIEZER_SIGNING_KEY=<key> scripts/release.sh <version>` and published with `scripts/release.sh <version> --publish`;
-the version is the one in `Cargo.toml`.
+`scripts/release.sh <version>` and published with `scripts/release.sh <version> --publish`; the version is the one in
+`Cargo.toml`. The repository is signed with the key of apt.forgeiec.io (ForgeIEC APT Repository,
+`BEBD FEF8 F980 2EC5 8A90  B818 9A9C 9199 6BB8 8DB4`), whose secret part must be in the build machine's GPG keyring.
 The script bundles the ROCm runtime closure, HIP runtime compiler and rocBLAS/hipBLASLt
 kernel assets under `/usr/lib/x86_64-linux-gnu/eliezer/` (the native Debian multiarch
 triplet is detected at build time). Every bundled ELF uses a package-relative search
