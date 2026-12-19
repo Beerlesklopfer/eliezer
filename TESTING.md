@@ -8,7 +8,7 @@ something fails. A failed build or a failed check tells us more than a success o
 
 | Hardware | Why |
 |---|---|
-| NVIDIA cards (CUDA) | The `cuda` build and the NVML memory measurement exist, but have never run on a real NVIDIA card. |
+| NVIDIA cards (CUDA) | Checked once, by a tester: RTX 5060 Ti 16 GB with CUDA 13.2 on Debian 13 passed the live check ([issue #18](https://github.com/Beerlesklopfer/eliezer/issues/18)). Other cards, CUDA versions, image, speech and music models and switching models between the GPU and the CPU are still open. |
 | Other AMD generations (RDNA 2, RDNA 4, APUs such as Strix Halo) | Only `gfx1100` is checked. |
 | Any GPU with the `vulkan` build | Never checked. |
 | CPU only (`cpu` build) | Useful as a baseline and for small servers. |
@@ -31,6 +31,17 @@ git rev-parse --short HEAD          # note the commit for your report
 
 # pick one feature: cuda, rocm, vulkan or cpu
 CARGO_TARGET_DIR=target/gpu cargo build --release --locked -p eliezer --features cuda
+```
+
+For CUDA, the build needs `nvcc`. When it is not on the `PATH` (the toolkit from NVIDIA installs it under
+`/usr/local/cuda-<version>/bin`), name it in `CUDACXX`. Every GPU build writes large temporary files: if `/tmp` is a small RAM
+disk (tmpfs), point `TMPDIR` at a directory on disk, for example under `target/`, which git ignores. This is how the first CUDA build succeeded
+([issue #18](https://github.com/Beerlesklopfer/eliezer/issues/18), `/tmp` of 2.7 GB ran full):
+
+```bash
+mkdir -p target/tmp
+TMPDIR=$PWD/target/tmp CUDACXX=/usr/local/cuda-13.2/bin/nvcc CARGO_TARGET_DIR=target/gpu \
+  cargo build --release --locked -p eliezer --features cuda
 ```
 
 For ROCm, the reference machine builds with position-independent code and, for now, without flash attention:
@@ -85,6 +96,26 @@ it gives about 14 tokens/s. More results: [tests/m4/README.md](tests/m4/README.m
 **Optional:** run the check again with a larger model that is close to your card's memory, with `--tools` for models
 whose chat template supports tool calls. This shows how the memory estimate and the measurement agree near the limit.
 
+### Optional: what the switch between GPU and CPU costs
+
+Eliezer's main idea is that a language model keeps answering on the CPU while an image model holds the GPU, and moves
+back afterwards. This check measures that on an installed service ([INSTALL.MD](INSTALL.MD)) with a language model set
+to `device = "auto"` and a diffusion model (`kind = "image"`) in its configuration, and the `[cpu]` section enabled. It
+unloads both models first, so nothing else should use the service for those few minutes. If another client uses a
+speech or music model on the GPU meanwhile, that model has priority for two minutes; the check waits that out.
+
+```bash
+export ELIEZER_API_KEY=...   # only if the service has API keys; never on the command line
+python3 -I tests/m6/switch-check.py http://127.0.0.1:1234 <language model key> <image model key> | tee switch-check.txt
+```
+
+It sends the same prompt (temperature 0, fixed seed) twice in each of three phases: with the language model alone on the GPU, while an
+image is drawn and the language model answers on the CPU, and after the image model is unloaded and the language model
+has moved back. For each answer it prints the device, the context, the time to the first token and the tokens per
+second, then what each switch cost and `PASS`, `FAIL`, or `INCONCLUSIVE` when another client's model kept the language
+model on the CPU. Include `switch-check.txt` in your report with the language
+model's file name and quantization.
+
 ## 4. Collect the facts about your system
 
 ```bash
@@ -100,7 +131,7 @@ vulkaninfo --summary | grep -E 'deviceName|driverInfo'                 # Vulkan
 Open an issue with the template **Hardware test report**:
 <https://github.com/Beerlesklopfer/eliezer/issues/new?template=hardware-report.yml>
 
-Paste the output of `live-check.txt`, and the build or test output if something failed. Before posting, look through the
+Paste the output of `live-check.txt` (and `switch-check.txt` if you ran it), and the build or test output if something failed. Before posting, look through the
 text once. The check writes no tokens or keys, but a service log can contain paths of your home directory.
 
 ## Beyond the reference test

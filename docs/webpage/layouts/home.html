@@ -8,8 +8,9 @@
         <p class="lead">{{ T "heroLead" }}</p>
         <p class="actions">
           <a class="button" href="#try">{{ T "navTry" }}</a>
-          <a class="button quiet-button" href="{{ site.Params.repo }}">{{ T "sourceOnGitHub" }}</a>
+          <a class="button quiet-button" href="{{ site.Params.repo }}/blob/{{ site.Params.branch }}/TESTING.md">{{ T "helpTest" }}</a>
         </p>
+        <p class="verified">{{ T "verified" }}</p>
       </div>
 
       {{- /* The characteristic thing: GPU memory treated as a budget. A schematic,

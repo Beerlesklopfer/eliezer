@@ -260,6 +260,9 @@ replaces `eliezer`. A release (all variants, the APT repository and its signatur
 `scripts/release.sh <version>` and published with `scripts/release.sh <version> --publish`; the version is the one in
 `Cargo.toml`. The repository is signed with the key of apt.forgeiec.io (ForgeIEC APT Repository,
 `BEBD FEF8 F980 2EC5 8A90  B818 9A9C 9199 6BB8 8DB4`), whose secret part must be in the build machine's GPG keyring.
+For `cuda`, set `CUDACXX` when
+`nvcc` is not on the `PATH`, and `TMPDIR` to a directory on disk when `/tmp` is a small tmpfs (see
+[TESTING.md](TESTING.md)).
 The script bundles the ROCm runtime closure, HIP runtime compiler and rocBLAS/hipBLASLt
 kernel assets under `/usr/lib/x86_64-linux-gnu/eliezer/` (the native Debian multiarch
 triplet is detected at build time). Every bundled ELF uses a package-relative search
