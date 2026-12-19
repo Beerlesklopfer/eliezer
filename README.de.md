@@ -157,14 +157,16 @@ eliezer ps                                         # geladene Modelle, Gerät, S
 
 ## Stand und Grenzen
 
-**Mittester gesucht:** Eliezer ist bisher nur auf einer AMD-Karte gemessen. Wer eine NVIDIA-Karte, eine andere AMD-Generation
+**Mittester gesucht:** Eliezer ist auf einer AMD-Karte gemessen; eine NVIDIA-Karte hat die Live-Prüfung eines Testers
+bestanden. Wer eine NVIDIA-Karte, eine andere AMD-Generation
 hat oder den Vulkan- bzw. CPU-Build ausprobieren möchte: [TESTING.md](TESTING.md) beschreibt einen halbstündigen Test und wie
 man das Ergebnis meldet (englisch).
 
 Version 0.6.0, entwickelt seit Oktober 2026. Alles in den Tabellen oben ist umgesetzt und wurde live geprüft.
 
-- **NVIDIA:** CUDA-Builds und die NVML-Messung sind vorhanden, liefen aber noch nie auf einer echten NVIDIA-Karte. Die
-  geprüfte Plattform ist AMD.
+- **NVIDIA:** Ein Tester hat Eliezer auf einer RTX 5060 Ti (16 GB, CUDA 13.2, Debian 13) gebaut, und die Live-Prüfung lief
+  samt NVML-Messung durch ([Issue #18](https://github.com/Beerlesklopfer/eliezer/issues/18)). Bild-, Sprach- und
+  Musikmodelle und der Wechsel zwischen GPU und CPU liefen auf NVIDIA noch nicht; gemessen wird weiter auf AMD.
 - Die Sprachsynthese liest Ziffern (Jahreszahlen, Versangaben) weniger zuverlässig als Wörter; ein Schritt, der Zahlen
   vorher in Wörter umschreibt, ist noch nicht gebaut.
 - Live-Spracheingabe als Stream (`/v1/audio/transcriptions/stream`) ist spezifiziert, aber noch nicht gebaut.
