@@ -222,7 +222,9 @@ scripts/build-deb.sh            # rocm when ROCm is installed, otherwise cpu; or
 sudo apt install ./target/debian/eliezer_0.6.0-1_amd64.deb
 ```
 
-Build the distributable package with `scripts/build-deb.sh`, not a bare `cargo deb`.
+Build the distributable package with `scripts/build-deb.sh`, not a bare `cargo deb`. For `cuda`, set `CUDACXX` when
+`nvcc` is not on the `PATH`, and `TMPDIR` to a directory on disk when `/tmp` is a small tmpfs (see
+[TESTING.md](TESTING.md)).
 The script bundles the ROCm runtime closure, HIP runtime compiler and rocBLAS/hipBLASLt
 kernel assets under `/usr/lib/x86_64-linux-gnu/eliezer/` (the native Debian multiarch
 triplet is detected at build time). Every bundled ELF uses a package-relative search
