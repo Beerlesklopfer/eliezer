@@ -91,7 +91,7 @@ Voraussetzungen, der systemd-Dienst, Container, GPU-Zugriff und Schlüssel (engl
 
 ## Stand und Mithilfe {#status}
 
-Version 0.6.0, entwickelt seit Oktober 2026. Alles in den Tabellen oben ist umgesetzt und wurde live geprüft – auf einer AMD-Karte. Auf NVIDIA hat ein Tester Eliezer auf einer RTX 5060 Ti (16 GB, CUDA 13.2) gebaut, und die Live-Prüfung mit einem Sprachmodell lief samt NVML-Messung durch ([Bericht](https://github.com/Beerlesklopfer/eliezer/issues/18), englisch); Bild-, Sprach- und Musikmodelle liefen auf NVIDIA noch nicht.
+Version 0.6.0, entwickelt seit Oktober 2026. Alles in den Tabellen oben ist umgesetzt und wurde live geprüft – auf einer AMD-Karte. Auf NVIDIA hat ein Tester Eliezer auf einer RTX 5060 Ti (16 GB, CUDA 13.2) gebaut, und die Live-Prüfung mit einem Sprachmodell lief samt NVML-Messung durch ([Bericht](https://github.com/Beerlesklopfer/eliezer/issues/18), englisch); Bildmodelle, Sprachausgabe, Spracherkennung und Musikmodelle liefen auf NVIDIA noch nicht.
 
 **Wenn Sie eine NVIDIA-Karte oder eine andere AMD-Generation haben oder den Vulkan- oder CPU-Build ausprobieren möchten:** Ein halbstündiger Test und wie Sie das Ergebnis melden, steht (englisch) in [TESTING.md](https://github.com/Beerlesklopfer/eliezer/blob/main/TESTING.md).
 

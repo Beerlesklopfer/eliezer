@@ -91,7 +91,7 @@ Requirements, the systemd service, containers, GPU access and keys: [installatio
 
 ## Status and help wanted {#status}
 
-Version 0.6.0, developed since October 2026. Everything in the tables above is implemented and was checked live – on one AMD card. On NVIDIA, one tester's RTX 5060 Ti (16 GB, CUDA 13.2) built Eliezer and passed the live check with a language model, NVML measurement included ([report](https://github.com/Beerlesklopfer/eliezer/issues/18)); image, speech and music models have not run on NVIDIA yet.
+Version 0.6.0, developed since October 2026. Everything in the tables above is implemented and was checked live – on one AMD card. On NVIDIA, a tester built Eliezer on an RTX 5060 Ti (16 GB, CUDA 13.2), and it passed the live check with a language model, NVML measurement included ([report](https://github.com/Beerlesklopfer/eliezer/issues/18)); image, speech and music models have not run on NVIDIA yet.
 
 **If you have an NVIDIA card, another AMD generation, or want to try the Vulkan or CPU build:** a half-hour test and how to report the result are in [TESTING.md](https://github.com/Beerlesklopfer/eliezer/blob/main/TESTING.md).
 

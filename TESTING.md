@@ -8,7 +8,7 @@ something fails. A failed build or a failed check tells us more than a success o
 
 | Hardware | Why |
 |---|---|
-| NVIDIA cards (CUDA) | Checked once, by a tester: RTX 5060 Ti 16 GB with CUDA 13.2 on Debian 13 passed the live check ([issue #18](https://github.com/Beerlesklopfer/eliezer/issues/18)). Other cards, CUDA versions and the switch check are still open. |
+| NVIDIA cards (CUDA) | Checked once, by a tester: RTX 5060 Ti 16 GB with CUDA 13.2 on Debian 13 passed the live check ([issue #18](https://github.com/Beerlesklopfer/eliezer/issues/18)). Other cards, CUDA versions, image, speech and music models and switching models between the GPU and the CPU are still open. |
 | Other AMD generations (RDNA 2, RDNA 4, APUs such as Strix Halo) | Only `gfx1100` is checked. |
 | Any GPU with the `vulkan` build | Never checked. |
 | CPU only (`cpu` build) | Useful as a baseline and for small servers. |
@@ -34,13 +34,13 @@ CARGO_TARGET_DIR=target/gpu cargo build --release --locked -p eliezer --features
 ```
 
 For CUDA, the build needs `nvcc`. When it is not on the `PATH` (the toolkit from NVIDIA installs it under
-`/usr/local/cuda-<version>/bin`), name it in `CUDACXX`. The CUDA build also writes large temporary files: if `/tmp` is a
-small RAM disk (tmpfs), point `TMPDIR` at a directory on disk. This is how the first CUDA build succeeded
+`/usr/local/cuda-<version>/bin`), name it in `CUDACXX`. Every GPU build writes large temporary files: if `/tmp` is a small RAM
+disk (tmpfs), point `TMPDIR` at a directory on disk, for example under `target/`, which git ignores. This is how the first CUDA build succeeded
 ([issue #18](https://github.com/Beerlesklopfer/eliezer/issues/18), `/tmp` of 2.7 GB ran full):
 
 ```bash
-mkdir -p tmpdir
-TMPDIR=$PWD/tmpdir CUDACXX=/usr/local/cuda-13.2/bin/nvcc CARGO_TARGET_DIR=target/gpu \
+mkdir -p target/tmp
+TMPDIR=$PWD/target/tmp CUDACXX=/usr/local/cuda-13.2/bin/nvcc CARGO_TARGET_DIR=target/gpu \
   cargo build --release --locked -p eliezer --features cuda
 ```
 
