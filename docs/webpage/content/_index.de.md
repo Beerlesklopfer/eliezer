@@ -65,16 +65,19 @@ Ein Rechner mit einer AMD Radeon RX 7900 XTX (24 GB, ROCm), geprüft über die E
 
 ## Ausprobieren {#try}
 
-Eliezer gibt es als Debian-Paket mit mitgelieferter ROCm-Laufzeit und Hilfsprogrammen oder aus dem Quellcode mit Cargo gebaut. Die Modell-Laufzeit wird beim Bauen gewählt: `rocm`, `cuda`, `vulkan` oder `cpu`. Fertige Downloads gibt es noch nicht; das Paket bauen Sie auf Ihrem eigenen Rechner. Ein Container-Image mit Compose-Dateien für Docker und Podman gibt es ebenfalls, es enthält aber noch keine Modell-Laufzeit.
-
-Debian-Paket:
+Eliezer gibt es als Debian-Pakete aus einem signierten APT-Repository, ein Paket je GPU-Schnittstelle: `eliezer-rocm` (AMD, mit mitgelieferter ROCm-Laufzeit und den Hilfsprogrammen für Bilder, Musik und Sprache), `eliezer-cuda` (NVIDIA), `eliezer-vulkan` und `eliezer-cpu`. Jedes Release auf GitHub enthält das Repository; `apt upgrade` holt das nächste.
 
 ```bash
-git clone https://github.com/Beerlesklopfer/eliezer.git
-cd eliezer
-scripts/build-deb.sh
-sudo apt install ./target/debian/eliezer_*_amd64.deb
+sudo install -d /usr/share/keyrings
+curl -fsSL https://eliezer.bernau.family/apt/eliezer-archive-keyring.gpg \
+  | sudo tee /usr/share/keyrings/eliezer-archive-keyring.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/eliezer-archive-keyring.gpg] https://github.com/Beerlesklopfer/eliezer/releases/latest/download ./" \
+  | sudo tee /etc/apt/sources.list.d/eliezer.list
+sudo apt update
+sudo apt install eliezer-rocm      # oder eliezer-cuda, eliezer-vulkan, eliezer-cpu
 ```
+
+Oder selbst bauen: `scripts/build-deb.sh [rocm|cuda|vulkan|cpu]` in einem Klon des Repositorys. Ein Container-Image mit Compose-Dateien für Docker und Podman gibt es ebenfalls, es enthält aber noch keine Modell-Laufzeit.
 
 Erste Schritte:
 

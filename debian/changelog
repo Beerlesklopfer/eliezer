@@ -1,6 +1,12 @@
 eliezer (0.6.0) UNRELEASED; urgency=low
 
   * Set the package version to 0.6.0, as requested.
+  * One package per GPU API: eliezer-rocm, eliezer-cuda, eliezer-vulkan and eliezer-cpu. Each provides, conflicts with
+    and replaces eliezer, so installing one removes the others and an older eliezer package; the configuration stays.
+  * scripts/release.sh builds the packages of a release and a signed flat APT repository; every GitHub release
+    carries one, and https://github.com/Beerlesklopfer/eliezer/releases/latest/download serves the newest. The ROCm
+    package carries the GPU code of RDNA 2 to RDNA 4 and Strix Point/Halo instead of the build machine's card only
+    (llama.cpp gets the architectures through HIPARCHS; the helper programs rebuild when they change).
   * An idle speech recognition, speech synthesis or music model no longer sends language models to the CPU: two
     minutes after its last use, with no job and no waiting request, a language model left to `auto` evicts it and
     takes the GPU. Before, a loaded 2 GB whisper model put a 20 GB language model on the CPU. Diffusion models keep

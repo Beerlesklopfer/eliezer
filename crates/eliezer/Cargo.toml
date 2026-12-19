@@ -83,23 +83,41 @@ name = "import_cli"
 path = "../../tests/m4/import_cli.rs"
 
 # One package per GPU API: `cargo deb --variant rocm` (see scripts/build-deb.sh). The plain build
-# has no model runtime.
+# has no model runtime. Each variant is its own package (eliezer-rocm, eliezer-cuda, ...) so that all four can sit in
+# one APT repository; each provides, conflicts with and replaces `eliezer`, so only one is installed and a package
+# built before the split is taken over.
 # AMD's ROCm libraries come from AMD's own installer (/opt/rocm, found through an rpath), not from
 # Debian, so dpkg-shlibdeps cannot resolve them and the system libraries are listed by hand.
 [package.metadata.deb.variants.rocm]
+name = "eliezer-rocm"
 features = ["rocm"]
+provides = "eliezer"
+conflicts = "eliezer"
+replaces = "eliezer"
 depends = "adduser, libc6 (>= 2.39), libgcc-s1, libstdc++6, libelf1t64, libnuma1, zlib1g, libzstd1"
 
 [package.metadata.deb.variants.vulkan]
+name = "eliezer-vulkan"
 features = ["vulkan"]
+provides = "eliezer"
+conflicts = "eliezer"
+replaces = "eliezer"
 depends = "$auto, adduser, libstdc++6"
 
 [package.metadata.deb.variants.cuda]
+name = "eliezer-cuda"
 features = ["cuda"]
+provides = "eliezer"
+conflicts = "eliezer"
+replaces = "eliezer"
 depends = "$auto, adduser, libstdc++6"
 
 [package.metadata.deb.variants.cpu]
+name = "eliezer-cpu"
 features = ["cpu"]
+provides = "eliezer"
+conflicts = "eliezer"
+replaces = "eliezer"
 depends = "$auto, adduser, libstdc++6"
 
 [[test]]

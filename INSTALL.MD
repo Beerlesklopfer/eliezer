@@ -5,9 +5,8 @@ Eliezer is licensed under **GPL-3.0-only**; the full license text is in [LICENSE
 The service checks the configuration, manages the models of the configuration
 (load, unload, queue, eviction, idle unloading), measures GPU memory, authenticates
 requests and serves the OpenAI- and Anthropic-compatible interfaces. It handles
-SIGTERM and SIGHUP. The model runtimes (mistral.rs, llama.cpp, stable-diffusion.cpp)
-are not connected yet (M4 to M6): loading a model fails with `502 backend_error`
-until then. The runtime probe programs under `tests/` are standalone experiments.
+SIGTERM and SIGHUP. Language, vision and embedding models run in llama.cpp (built in); images, music, speech
+synthesis and speech recognition run in helper programs that the ROCm package brings along.
 
 ## Requirements
 
@@ -20,6 +19,37 @@ until then. The runtime probe programs under `tests/` are standalone experiments
 Details on GPU runtimes and permissions: [Runtime requirements](docs/Runtimes.md).
 The pure M2 scaffold needs no GPU. GPU development libraries
 become necessary only when building the corresponding model backends.
+
+## Installing from the APT repository
+
+Each release on GitHub carries a signed APT repository with one package per GPU API. Install only one of them; each
+replaces the others and an older `eliezer` package.
+
+| Package | For | Contains |
+|---|---|---|
+| `eliezer-rocm` | AMD cards with the `amdgpu` kernel driver: RDNA 2 (`gfx1030`), RDNA 3 (`gfx1100`, `gfx1101`, `gfx1102`), Strix Point/Halo (`gfx1150`, `gfx1151`), RDNA 4 (`gfx1200`, `gfx1201`) | The ROCm runtime and the helper programs for images, music, speech synthesis and speech recognition; no ROCm installation needed |
+| `eliezer-cuda` | NVIDIA cards | Language, vision and embedding models; needs the NVIDIA driver and the CUDA runtime libraries |
+| `eliezer-vulkan` | Any GPU with a Vulkan driver | Language, vision and embedding models; never checked on real hardware |
+| `eliezer-cpu` | No GPU | Language, vision and embedding models on the CPU |
+
+```bash
+sudo install -d /usr/share/keyrings
+curl -fsSL https://eliezer.bernau.family/apt/eliezer-archive-keyring.gpg \
+  | sudo tee /usr/share/keyrings/eliezer-archive-keyring.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/eliezer-archive-keyring.gpg] https://github.com/Beerlesklopfer/eliezer/releases/latest/download ./" \
+  | sudo tee /etc/apt/sources.list.d/eliezer.list
+sudo apt update
+sudo apt install eliezer-rocm      # or eliezer-cuda, eliezer-vulkan, eliezer-cpu
+```
+
+The address `.../releases/latest/download` always means the newest release, so `sudo apt upgrade` brings later versions.
+The key on the website signs the repository; apt refuses packages from it that are not signed with that key. What
+happens after the installation (configuration, models, starting the service) is described under
+[Debian package](#debian-package) below.
+
+The checked platform is the AMD Radeon RX 7900 XTX (`gfx1100`); the other architectures are built in but not
+checked. Which packages a release contains is in its notes: a variant whose toolchain was not available on the build
+machine is missing.
 
 ## Building from source
 
@@ -219,10 +249,14 @@ or `cpu`. A package without a runtime would start but could not load any model, 
 
 ```bash
 scripts/build-deb.sh            # rocm when ROCm is installed, otherwise cpu; or name the variant
-sudo apt install ./target/debian/eliezer_0.6.0-1_amd64.deb
+sudo apt install ./target/debian/eliezer-rocm_0.6.0-1_amd64.deb
 ```
 
-Build the distributable package with `scripts/build-deb.sh`, not a bare `cargo deb`.
+Build the distributable package with `scripts/build-deb.sh`, not a bare `cargo deb`. The packages are named after
+their variant (`eliezer-rocm`, `eliezer-cuda`, `eliezer-vulkan`, `eliezer-cpu`); each provides, conflicts with and
+replaces `eliezer`. A release (all variants, the APT repository and its signature) is built with
+`ELIEZER_SIGNING_KEY=<key> scripts/release.sh <version>` and published with `scripts/release.sh <version> --publish`;
+the version is the one in `Cargo.toml`.
 The script bundles the ROCm runtime closure, HIP runtime compiler and rocBLAS/hipBLASLt
 kernel assets under `/usr/lib/x86_64-linux-gnu/eliezer/` (the native Debian multiarch
 triplet is detected at build time). Every bundled ELF uses a package-relative search
@@ -233,7 +267,8 @@ target architecture: `AMDGPU_TARGETS` (by default the installed card, read with 
 separated by spaces) selects them, and `BUNDLE_ALL_ARCHS=1` keeps every architecture. Measured on 2026-10-31 for
 `gfx1100`: the package is 1.05 GB (1.76 GB unpacked); with every architecture it was 2.99 GB (6.8 GB unpacked).
 `dpkg` unpacks the new files next to the old ones, so check the free space on `/` before installing a package; when
-it is short, remove the old package first (`sudo dpkg -r eliezer`; the configuration and the models stay).
+it is short, remove the old package first (`sudo dpkg -r eliezer-rocm`, or `eliezer` for a package built before
+0.6.0; the configuration and the models stay).
 Standard Debian libraries remain apt dependencies; the kernel driver and GPU device permissions
 remain host requirements.
 
