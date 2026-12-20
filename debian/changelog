@@ -1,4 +1,4 @@
-eliezer (0.6.1) UNRELEASED; urgency=low
+eliezer (0.6.1) unstable; urgency=low
 
   * Name the pinned model that keeps a model off the GPU (409 blocked_by_pinned_model) instead of refusing with an
     insufficient_memory message that claimed more free memory than needed (issue 9).
@@ -6,8 +6,11 @@ eliezer (0.6.1) UNRELEASED; urgency=low
     priority no longer counts as free.
   * Test that an image request waits for a model that is still loading instead of being refused (issue 9; the wait
     itself came with the change for idle speech models).
+  * Build the image, speech recognition and music helpers of the ROCm package for every release architecture and for
+    any x86-64 CPU; they were built for gfx1100 and this machine's CPU only.
+  * Offer eliezer-rocm in the APT repository, built on a self-hosted runner.
 
- -- Jörg Bernau <Joerg.Bernau@web.de>  Sat, 19 Dec 2026 23:46:41 +0100
+ -- Jörg Bernau <Joerg.Bernau@web.de>  Sun, 20 Dec 2026 12:01:47 +0100
 
 eliezer (0.6.0) unstable; urgency=low
 
