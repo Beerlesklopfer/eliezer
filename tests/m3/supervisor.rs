@@ -887,3 +887,35 @@ async fn a_changed_ram_share_applies_from_the_next_load() {
     assert_eq!(s.status().await.unwrap().ram_used, 2);
     s.shutdown().await;
 }
+#[tokio::test]
+async fn an_image_model_blocked_by_a_pinned_model_names_it() {
+    // Issue 9: the refusal said "needs 6 GB, free 10 GB"; the reason is the pinned model that may not share the GPU.
+    let mut a = model("a");
+    a.instance.pinned = true;
+    let (s, _clock) = placing_models(vec![a], 0, false, FakeConfig::default());
+    s.load(model("a").default_spec).await.unwrap();
+    assert_eq!(
+        s.load(model("img").default_spec).await,
+        Err(Error::BlockedByPinned("a".into()))
+    );
+    assert_eq!(state_of(&s, "a").await, State::Loaded);
+    s.shutdown().await;
+}
+#[tokio::test]
+async fn a_refusal_does_not_count_a_model_of_higher_priority_as_free() {
+    use eliezer_core::scheduler::Place;
+    // b (priority 2) is idle on the GPU and may not be evicted for a (priority 1): a sees 4 free, not 10.
+    let mut b = model("b");
+    b.instance.priority = 2;
+    let (s, _clock) = placing_models(vec![model("a"), b], 0, false, FakeConfig::default());
+    s.load(model("b").default_spec).await.unwrap();
+    assert_eq!(
+        s.load(model("a").default_spec).await,
+        Err(Error::InsufficientMemory {
+            needed: 6,
+            free: 4,
+            place: Place::Gpu
+        })
+    );
+    s.shutdown().await;
+}

@@ -135,28 +135,50 @@ pub enum Plan {
     Reject,
 }
 
+/// Whether `i` and `request` cannot share the GPU: one of them is a diffusion model (exclusive GPU use).
+fn exclusive_conflict(i: &Instance, request: &Instance) -> bool {
+    (request.image || i.image)
+        && i.state != State::Unloaded
+        && i.state != State::Failed
+        && i.key != request.key
+}
+
+/// Whether `i` may be unloaded for `request`: loaded, not pinned, and not of a higher priority (image models give way
+/// to anything and anything gives way to them).
+fn evictable(i: &Instance, request: &Instance) -> bool {
+    i.key != request.key
+        && i.state == State::Loaded
+        && !i.pinned
+        && (request.image || i.image || i.priority <= request.priority)
+}
+
+/// The pinned model that keeps `request` off the GPU for good: it may not share the GPU with it and is never evicted.
+/// The first by key, so the answer does not depend on the order of `instances`.
+pub fn blocked_by<'a>(instances: &'a [Instance], request: &Instance) -> Option<&'a str> {
+    instances
+        .iter()
+        .filter(|i| i.pinned && exclusive_conflict(i, request))
+        .map(|i| i.key.as_str())
+        .min()
+}
+
+/// The memory `request` could have right now: `free` plus what idle models it may evict hold. A refusal reports this,
+/// so it never claims more free memory than the request needs unless [`blocked_by`] names the reason.
+pub fn free_after_eviction(instances: &[Instance], request: &Instance, free: u64) -> u64 {
+    instances
+        .iter()
+        .filter(|i| evictable(i, request) && i.in_flight == 0)
+        .fold(free, |sum, i| sum.saturating_add(i.bytes))
+}
+
 /// `free` already accounts for the reserve, leases and foreign GPU usage.
 pub fn plan_load(instances: &[Instance], request: &Instance, free: u64) -> Plan {
-    let exclusive_conflict = |i: &&Instance| {
-        (request.image || i.image)
-            && i.state != State::Unloaded
-            && i.state != State::Failed
-            && i.key != request.key
-    };
-    if instances
-        .iter()
-        .filter(exclusive_conflict)
-        .any(|i| i.pinned)
-    {
+    let exclusive_conflict = |i: &&Instance| exclusive_conflict(i, request);
+    if blocked_by(instances, request).is_some() {
         return Plan::Reject;
     }
     let conflicts: Vec<_> = instances.iter().filter(exclusive_conflict).collect();
-    let eligible = |i: &&Instance| {
-        i.key != request.key
-            && i.state == State::Loaded
-            && !i.pinned
-            && (request.image || i.image || i.priority <= request.priority)
-    };
+    let eligible = |i: &&Instance| evictable(i, request);
     let mut candidates: Vec<_> = instances
         .iter()
         .filter(eligible)

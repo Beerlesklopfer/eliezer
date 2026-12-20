@@ -201,3 +201,58 @@ fn a_request_waits_for_a_language_model_that_is_still_loading() {
         Plan::Reject
     );
 }
+#[test]
+fn an_image_request_waits_for_a_model_that_is_still_loading() {
+    // Issue 9: a speech model a client reloads is still loading when a picture is asked for. Once loaded it can be
+    // evicted, so the picture waits instead of being refused.
+    let mut speech = instance("whisper", 1, 2);
+    speech.state = State::Loading;
+    let mut picture = instance("image", 0, 10);
+    picture.image = true;
+    assert_eq!(plan_load(&[speech.clone()], &picture, 20), Plan::Wait);
+    assert_eq!(blocked_by(&[speech.clone()], &picture), None);
+    // The same the other way round: a language model asked for while an image model loads.
+    let mut loading_image = picture.clone();
+    loading_image.state = State::Loading;
+    assert_eq!(
+        plan_load(&[loading_image], &instance("chat", 9, 2), 20),
+        Plan::Wait
+    );
+    // A pinned model that is loading never gives way: refused, and blocked_by names it.
+    speech.pinned = true;
+    assert_eq!(plan_load(&[speech.clone()], &picture, 20), Plan::Reject);
+    assert_eq!(blocked_by(&[speech], &picture), Some("whisper"));
+}
+#[test]
+fn blocked_by_names_only_pinned_models_that_cannot_share_the_gpu() {
+    let mut picture = instance("image", 0, 2);
+    picture.image = true;
+    let mut b = instance("b", 1, 2);
+    let mut a = instance("a", 1, 2);
+    b.pinned = true;
+    a.pinned = true;
+    // The first by key, whatever the order.
+    assert_eq!(blocked_by(&[b.clone(), a.clone()], &picture), Some("a"));
+    // A pinned model beside a language model is no blocker: they share the GPU.
+    assert_eq!(blocked_by(&[a.clone()], &instance("chat", 1, 2)), None);
+    // Nor is one that is not on the GPU.
+    a.state = State::Unloaded;
+    b.state = State::Failed;
+    assert_eq!(blocked_by(&[a, b], &picture), None);
+}
+#[test]
+fn free_after_eviction_counts_only_what_the_request_may_evict() {
+    let request = instance("new", 5, 10);
+    let idle = instance("idle", 1, 3);
+    let mut busy = instance("busy", 1, 4);
+    busy.in_flight = 1;
+    let higher = instance("higher", 9, 5);
+    let mut pinned = instance("pinned", 1, 6);
+    pinned.pinned = true;
+    let mut loading = instance("loading", 1, 7);
+    loading.state = State::Loading;
+    let all = [idle, busy, higher, pinned, loading];
+    // Only the idle model of a lower priority counts; a refusal therefore reports 2 + 3 < 10.
+    assert_eq!(free_after_eviction(&all, &request, 2), 5);
+    assert_eq!(plan_load(&all, &request, 2), Plan::Wait);
+}
