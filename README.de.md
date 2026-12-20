@@ -161,7 +161,7 @@ eliezer ps                                         # geladene Modelle, Gerät, S
 bestanden. Wer eine NVIDIA-Karte, eine andere AMD-Generation hat oder den Vulkan- bzw. CPU-Build ausprobieren möchte:
 [TESTING.md](TESTING.md) beschreibt einen halbstündigen Test und wie man das Ergebnis meldet (englisch).
 
-Version 0.6.0, entwickelt seit Oktober 2026. Alles in den Tabellen oben ist umgesetzt und wurde live geprüft.
+Version 0.6.1, entwickelt seit Oktober 2026. Alles in den Tabellen oben ist umgesetzt und wurde live geprüft.
 
 - **NVIDIA:** Ein Tester hat Eliezer auf einer RTX 5060 Ti (16 GB, CUDA 13.2, Debian 13) gebaut, und die Live-Prüfung lief
   samt NVML-Messung durch ([Issue #18](https://github.com/Beerlesklopfer/eliezer/issues/18)). Bildmodelle, Sprachausgabe,

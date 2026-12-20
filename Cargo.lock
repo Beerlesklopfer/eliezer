@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "eliezer-api",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-api"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "eliezer-backend",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-audiocpp"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eliezer-backend",
  "reqwest",
@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-backend"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eliezer-core",
  "tokio",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_path_to_error",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-gpu"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eliezer-core",
  "nvml-wrapper",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-hub"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-llamacpp"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "eliezer-backend",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-sdcpp"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eliezer-backend",
  "reqwest",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-speech"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eliezer-backend",
  "rubato",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "eliezer-whispercpp"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eliezer-backend",
  "eliezer-core",
