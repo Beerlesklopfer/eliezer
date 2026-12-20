@@ -15,7 +15,7 @@ triplet=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo x86_64-linu
 dir=target/sdcpp
 binary=$dir/build/bin/sd-server
 # The stamp names the GPU architectures too: a build for other architectures must not reuse this one.
-stamp=$dir/built-$commit-rpath-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')
+stamp=$dir/built-$commit-rpath-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')-native-${GGML_NATIVE:-ON}
 
 if [ "${1:-}" = --rebuild ]; then rm -rf "$dir/build" "$stamp"; fi
 if [ -x "$binary" ] && [ -e "$stamp" ]; then echo "$binary"; exit 0; fi
@@ -34,12 +34,16 @@ if [ -z "$targets" ] && command -v rocminfo >/dev/null; then
     targets=$(rocminfo 2>/dev/null | grep -o -m1 'gfx[0-9a-f]*' || true)
 fi
 [ -n "$targets" ] || targets=gfx1100
+# CMake takes a list separated by semicolons; AMDGPU_TARGETS may use spaces or commas.
+targets=$(printf %s "$targets" | tr ' ,' ';;')
+# GGML_NATIVE=OFF (scripts/release.sh) builds for any x86-64 CPU instead of this machine's.
+native=${GGML_NATIVE:-ON}
 echo "Building sd-server for $targets" >&2
 rm -f "$dir"/built-*
 cmake -S "$dir/src" -B "$dir/build" -G Ninja \
     -DCMAKE_C_COMPILER="$rocm/llvm/bin/clang" -DCMAKE_CXX_COMPILER="$rocm/llvm/bin/clang++" \
     -DSD_HIPBLAS=ON -DCMAKE_BUILD_TYPE=Release \
-    -DGPU_TARGETS="$targets" -DAMDGPU_TARGETS="$targets" \
+    -DGPU_TARGETS="$targets" -DAMDGPU_TARGETS="$targets" -DGGML_NATIVE="$native" \
     -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH="/usr/lib/$triplet/eliezer" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DSD_SERVER_BUILD_FRONTEND=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF >&2

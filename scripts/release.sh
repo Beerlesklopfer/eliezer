@@ -67,6 +67,8 @@ build() {
             export CARGO_TARGET_DIR=$PWD/target/release-build/$variant
             if [ "$variant" = rocm ]; then
                 export AMDGPU_TARGETS=${AMDGPU_TARGETS:-gfx1030 gfx1100 gfx1101 gfx1102 gfx1150 gfx1151 gfx1200 gfx1201}
+                # The helper servers (stable-diffusion.cpp, whisper.cpp, audio.cpp) must run on any x86-64 CPU.
+                export GGML_NATIVE=${GGML_NATIVE:-OFF}
                 # Music and speech synthesis with voice cloning, as on the reference machine.
                 export AUDIOCPP_MODELS=${AUDIOCPP_MODELS:-minimax_music3,chatterbox}
             fi
