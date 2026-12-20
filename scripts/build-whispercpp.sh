@@ -17,7 +17,7 @@ dir=target/whispercpp
 src=$dir/src
 binary=$src/build/bin/whisper-server
 # The stamp names the GPU architectures too: a build for other architectures must not reuse this one.
-stamp=$dir/built-$commit-static-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')
+stamp=$dir/built-$commit-static-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')-native-${GGML_NATIVE:-ON}
 
 if [ "${1:-}" = --rebuild ]; then rm -rf "$src/build" "$stamp"; fi
 if [ -x "$binary" ] && [ -e "$stamp" ]; then echo "$binary"; exit 0; fi
@@ -39,11 +39,15 @@ if [ -z "$targets" ] && command -v rocminfo >/dev/null; then
     targets=$(rocminfo 2>/dev/null | grep -o -m1 'gfx[0-9a-f]*' || true)
 fi
 [ -n "$targets" ] || targets=gfx1100
+# CMake takes a list separated by semicolons; AMDGPU_TARGETS may use spaces or commas.
+targets=$(printf %s "$targets" | tr ' ,' ';;')
+# GGML_NATIVE=OFF (scripts/release.sh) builds for any x86-64 CPU instead of this machine's.
+native=${GGML_NATIVE:-ON}
 echo "Building whisper-server $tag for $targets" >&2
 rm -f "$dir"/built-*
 (cd "$src" && \
     HIPCXX="$rocm/llvm/bin/clang" HIP_PATH="$rocm" cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DGGML_HIP=ON -DAMDGPU_TARGETS="$targets" -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_HIP_FLAGS=-fPIC \
+        -DGGML_HIP=ON -DAMDGPU_TARGETS="$targets" -DGGML_NATIVE="$native" -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_HIP_FLAGS=-fPIC \
         -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON >&2 && \
     cmake --build build --target whisper-server >&2)
 [ -x "$binary" ] || { echo "The build did not produce $binary" >&2; exit 1; }

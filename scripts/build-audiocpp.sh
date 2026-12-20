@@ -22,7 +22,7 @@ dir=target/audiocpp
 src=$dir/src
 binary=$src/build/linux-hip-release/bin/audiocpp_server
 # The stamp names the GPU architectures too: a build for other architectures must not reuse this one.
-stamp=$dir/built-$commit-$(printf %s "$models" | tr , +)-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')
+stamp=$dir/built-$commit-$(printf %s "$models" | tr , +)-$(printf %s "${AMDGPU_TARGETS:-host}" | tr ' ;,' '+++')-native-${GGML_NATIVE:-ON}
 
 if [ "${1:-}" = --rebuild ]; then rm -rf "$src/build" "$stamp"; fi
 if [ -x "$binary" ] && [ -e "$stamp" ]; then echo "$binary"; exit 0; fi
@@ -44,9 +44,13 @@ if [ -z "$targets" ] && command -v rocminfo >/dev/null; then
     targets=$(rocminfo 2>/dev/null | grep -o -m1 'gfx[0-9a-f]*' || true)
 fi
 [ -n "$targets" ] || targets=gfx1100
+# CMake takes a list separated by semicolons; AMDGPU_TARGETS may use spaces or commas.
+targets=$(printf %s "$targets" | tr ' ,' ';;')
+# GGML_NATIVE=OFF (scripts/release.sh) builds for any x86-64 CPU instead of this machine's.
+native=${GGML_NATIVE:-ON}
 echo "Building audiocpp_server for $targets with the models $models" >&2
 rm -f "$dir"/built-*
-(cd "$src" && ROCM_PATH="$rocm" scripts/build_linux.sh --backend hip --gpu-targets "$targets" \
+(cd "$src" && ROCM_PATH="$rocm" scripts/build_linux.sh --backend hip --gpu-targets "$targets" --native-cpu "$native" \
     --model-set custom --models "$models" --target audiocpp_server >&2)
 [ -x "$binary" ] || { echo "The build did not produce $binary" >&2; exit 1; }
 touch "$stamp"
