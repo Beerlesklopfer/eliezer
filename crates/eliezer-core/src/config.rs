@@ -433,6 +433,9 @@ pub struct ModelConfig {
     pub ocr: bool,
     #[serde(default)]
     pub pinned: bool,
+    /// Language models: whether the model handles `tools` (`capabilities.tool_use` in the model list). Without it
+    /// the chat template of a llama.cpp model decides; this wins over a misdetected template.
+    pub tool_use: Option<bool>,
     /// `auto` (default), `gpu` or `cpu`; image models always use the GPU.
     #[serde(default)]
     pub device: DevicePolicy,
@@ -656,7 +659,7 @@ impl fmt::Display for ConfigError {
 }
 impl std::error::Error for ConfigError {}
 
-const FIELDS: &str = "cpu ram_budget_gb device server listen api_keys_file run_user run_group request_timeout_secs stall_timeout_secs storage models_dir gpu vendor index vram_budget_gb reserve_gb measure scheduler idle_unload_secs queue_max queue_wait_secs failed_retry_secs huggingface token_file cache_dir cache_limit_gb downloads search allow backend mistralrs llamacpp sdcpp audiocpp whispercpp enabled max_loaded program port_range library_path compute model key source hf revision file kind priority max_context default_context parallel vision ocr pinned reasoning options default arch layers kv_heads head_dim swa_layers window full_kv_heads full_head_dim linear_layers state_bytes size_gb vram_gb projector projector_gb cpu_moe_layers ram_gb extra text_encoder vae tokenizer steps cfg_scale sampling_method offload_to_cpu prompt_helper image_edit language_model rvq_depth_decoder flow_transformer duration_sec language threads max_file_mb max_audio_minutes flash_attn gpu_device chunk_secs overlap_secs split_on_word max_segment_chars load_timeout_secs request_timeout_secs stop_grace_secs voices_dir max_input_chars max_passage_chars pause_ms paragraph_pause_ms voice_max_file_mb voice_max_seconds voice_name_max_chars voice_sample_rate max_voices family speed default_voice requires_voice tts_options";
+const FIELDS: &str = "cpu ram_budget_gb device server listen api_keys_file run_user run_group request_timeout_secs stall_timeout_secs storage models_dir gpu vendor index vram_budget_gb reserve_gb measure scheduler idle_unload_secs queue_max queue_wait_secs failed_retry_secs huggingface token_file cache_dir cache_limit_gb downloads search allow backend mistralrs llamacpp sdcpp audiocpp whispercpp enabled max_loaded program port_range library_path compute model key source hf revision file kind priority max_context default_context parallel vision ocr pinned tool_use reasoning options default arch layers kv_heads head_dim swa_layers window full_kv_heads full_head_dim linear_layers state_bytes size_gb vram_gb projector projector_gb cpu_moe_layers ram_gb extra text_encoder vae tokenizer steps cfg_scale sampling_method offload_to_cpu prompt_helper image_edit language_model rvq_depth_decoder flow_transformer duration_sec language threads max_file_mb max_audio_minutes flash_attn gpu_device chunk_secs overlap_secs split_on_word max_segment_chars load_timeout_secs request_timeout_secs stop_grace_secs voices_dir max_input_chars max_passage_chars pause_ms paragraph_pause_ms voice_max_file_mb voice_max_seconds voice_name_max_chars voice_sample_rate max_voices family speed default_voice requires_voice tts_options";
 
 /// Which section each known field belongs to. Used only to say "this field is in another section";
 /// names that are not in this table are never echoed.
@@ -1537,6 +1540,11 @@ impl Config {
                     "The duration is between 1 and 300 seconds",
                 )?;
             }
+            check_model(
+                model.tool_use.is_none() || model.kind == ModelKind::Llm,
+                "tool_use",
+                "tool_use belongs to language models",
+            )?;
             if let Some(reasoning) = &model.reasoning {
                 let mut options = BTreeSet::new();
                 check_model(

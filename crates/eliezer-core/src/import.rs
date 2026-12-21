@@ -386,6 +386,14 @@ pub struct GgufInfo {
     pub has_tokenizer: bool,
     /// How the chat template of the model takes a thinking setting.
     pub thinking: Thinking,
+    /// The chat template renders tool definitions (`capabilities.tool_use` in the model list).
+    pub tool_use: bool,
+}
+
+/// Whether a chat template renders tool definitions: it refers to `tools`, as LM Studio decides it. The llama.cpp
+/// runtime passes a request's tools to the template under that name; a template without it drops them.
+pub fn template_uses_tools(template: &str) -> bool {
+    template.contains("tools")
 }
 
 /// What the chat template does with a thinking setting; it decides the `reasoning` line of the model.
@@ -675,6 +683,9 @@ pub fn read_gguf(path: &Path) -> Result<GgufInfo, GgufError> {
         thinking: texts
             .get("tokenizer.chat_template")
             .map_or_else(Thinking::default, |t| Thinking::from_template(t)),
+        tool_use: texts
+            .get("tokenizer.chat_template")
+            .is_some_and(|t| template_uses_tools(t)),
         architecture: architecture.clone(),
         ..GgufInfo::default()
     };

@@ -141,7 +141,7 @@ pub fn ls_text(models: &Value, status: Option<&Value>) -> String {
 }
 
 /// What a model can do beyond text in and text out: `image` (draws images), `vision` (reads images), `ocr`
-/// (text recognition) and `reasoning` (has thinking options). `-` when it has none.
+/// (text recognition), `tools` (takes tool definitions) and `reasoning` (has thinking options). `-` when it has none.
 fn capabilities(model: &Value) -> String {
     let caps = &model["capabilities"];
     let mut found = Vec::new();
@@ -153,6 +153,9 @@ fn capabilities(model: &Value) -> String {
     }
     if caps["ocr"].as_bool() == Some(true) {
         found.push("ocr");
+    }
+    if caps["tool_use"].as_bool() == Some(true) {
+        found.push("tools");
     }
     if caps["reasoning"]["allowed_options"]
         .as_array()
@@ -369,6 +372,17 @@ pub fn show_text(model: &Value, status_entry: Option<&Value>, base: &str) -> Str
         }
         .to_owned(),
     ));
+    if model["type"] == "llm" {
+        rows.push((
+            "Tools",
+            if caps["tool_use"].as_bool() == Some(true) {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_owned(),
+        ));
+    }
     if let Some(options) = caps["reasoning"]["allowed_options"].as_array() {
         let list: Vec<&str> = options.iter().filter_map(Value::as_str).collect();
         let default = caps["reasoning"]["default"].as_str().unwrap_or("-");

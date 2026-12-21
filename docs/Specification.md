@@ -167,6 +167,7 @@ default_context = 32768
 parallel = 1                           # default; can be overridden per load request
 vision = false
 ocr = false                            # a vision model for text recognition: capabilities.ocr = true in the model list
+tool_use = true                        # capabilities.tool_use; without it the chat template of a llamacpp model decides
 reasoning = { options = ["none", "low", "medium", "high"], default = "medium" }
 arch = { layers = 48, kv_heads = 4, head_dim = 128 }   # for the VRAM calculation, section 6
 size_gb = 17.3                         # weights on the GPU (file size); otherwise read from the file
@@ -312,7 +313,9 @@ the matching HTTP status. Messages never contain keys, tokens or paths outside t
 - Streaming responses must deliver `usage` (prompt and output tokens) in the last chunk if
   `stream_options.include_usage` is set (MultiGPT computes tokens/s from it).
 - Tool calls (`tools`, `tool_calls`) are passed through unchanged; which model supports them
-  is determined by the backend.
+  is determined by the backend. The model list says it as `capabilities.tool_use`: a language model whose chat template
+  refers to `tools` (llamacpp; read from the GGUF header once per file version), or what `tool_use` in the
+  configuration says, which wins. Every other model, text recognition models included, reports `false`.
 - **Image input** (models with `capabilities.vision`, that is a llamacpp model with `source.projector`):
   content parts `{"type": "image_url", "image_url": {"url": "data:image/png;base64,…"}}` (also `input_image` and the
   Anthropic `image` block). Only base64 `data:` URIs are accepted; a link is refused with 400 and never fetched.
@@ -365,7 +368,7 @@ the backend's OpenAI form and the response back (module `eliezer-api::anthropic`
   "size_bytes": 17300000000,
   "max_context_length": 131072,
   "quantization": {"name": "Q4_K_M", "bits_per_weight": 4.8},
-  "capabilities": {"vision": false,
+  "capabilities": {"vision": false, "tool_use": true,
                     "reasoning": {"allowed_options": ["none","low","medium","high"], "default": "medium"}},
   "loaded_instances": [{"id": "qwen/qwen3-coder-30b",
                          "config": {"context_length": 32768, "parallel": 1}}]
@@ -374,7 +377,7 @@ the backend's OpenAI form and the response back (module `eliezer-api::anthropic`
 
 MultiGPT reads exactly these fields (`type`, `key`, `display_name`, `architecture`, `params_string`,
 `size_bytes`, `max_context_length`, `quantization.bits_per_weight`, `capabilities.vision`,
-`capabilities.reasoning.allowed_options|default`, `loaded_instances[].id|config.context_length|config.parallel`).
+`capabilities.tool_use`, `capabilities.reasoning.allowed_options|default`, `loaded_instances[].id|config.context_length|config.parallel`).
 Missing fields are allowed; wrong types are not.
 
 `POST /api/v1/models/load`, body `{"model": "<key>", "context_length": 32768, "parallel": 1,
@@ -540,7 +543,7 @@ The `eliezer` binary is also a client of the running service (synchronous HTTP/1
 
 | Command | API | Output |
 |---|---|---|
-| `ls` | `GET /api/v1/models`, `GET /api/v1/status` | key, type, capabilities (`vision`, `reasoning`), size, max context, state |
+| `ls` | `GET /api/v1/models`, `GET /api/v1/status` | key, type, capabilities (`vision`, `tools`, `reasoning`), size, max context, state |
 | `ps` | `GET /api/v1/status`, `GET /api/v1/models` | loaded models: VRAM, context, parallel, idle, in-flight, queued |
 | `status` | `GET /healthz`, `GET /api/v1/status` | reachability, health, GPU memory with measurement method, models, queue |
 | `show MODEL` | `GET /api/v1/models`, `GET /api/v1/status` | details of one model and the endpoints serving it |

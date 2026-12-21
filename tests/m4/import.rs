@@ -822,6 +822,37 @@ fn reasoning_line(template: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn tool_use(template: Option<&str>) -> bool {
+    let t = Temp::new();
+    let path = t.file(
+        "t.gguf",
+        &gguf("llama", |out| match template {
+            Some(template) => {
+                kv_text(out, "tokenizer.chat_template", template);
+                1
+            }
+            None => 0,
+        }),
+    );
+    read_gguf(&path).unwrap().tool_use
+}
+
+#[test]
+fn the_chat_template_decides_tool_use() {
+    assert!(!tool_use(None), "no template, no tools");
+    assert!(!tool_use(Some(
+        "{% for m in messages %}{{ m.content }}{% endfor %}"
+    )));
+    // Mistral 7B Instruct v0.3 and Qwen3 render the tool list under `tools`.
+    assert!(tool_use(Some(
+        "{%- if tools is not none and (message == user_messages[-1]) %}[AVAILABLE_TOOLS]"
+    )));
+    assert!(tool_use(Some(
+        "{%- if tools %}{{- '<tools>' }}{%- for tool in tools %}{{ tool | tojson }}{%- endfor %}"
+    )));
+    assert!(template_uses_tools("{{ tools }}"));
+}
+
 #[test]
 fn the_chat_template_decides_the_reasoning_options() {
     assert_eq!(reasoning_line(None), None);
