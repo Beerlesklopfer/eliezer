@@ -283,7 +283,7 @@ impl ChatTemplate {
             env,
             bos_token: bos_token.to_string(),
             eos_token: eos_token.to_string(),
-            uses_tools: source.contains("tools"),
+            uses_tools: eliezer_core::import::template_uses_tools(source),
         })
     }
 

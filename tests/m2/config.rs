@@ -78,6 +78,7 @@ fn semantic_errors_report_correct_field_and_line() {
             "model[1].key",
         ),
         ("vram_gb = 14.0", "vram_gb = -1.0", "model[1].vram_gb"),
+        ("priority = 5", "tool_use = true", "model[1].tool_use"),
     ] {
         assert!(EXAMPLE.contains(old));
         let input = EXAMPLE.replace(old, new);

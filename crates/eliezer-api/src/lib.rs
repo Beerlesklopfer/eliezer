@@ -67,6 +67,52 @@ pub struct App {
     /// The Hugging Face token for downloads; read from a file or the environment, never logged.
     pub hf_token: Arc<Shared<Option<eliezer_hub::Token>>>,
     pub downloads: Arc<download::Downloads>,
+    /// Whether the chat template of a model file renders tools, by path; read once per file version.
+    pub tool_use: Arc<ToolUseCache>,
+}
+/// What the GGUF headers of the model files said about tools, so that the model list reads each file once.
+#[derive(Default)]
+pub struct ToolUseCache(
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (FileStamp, bool)>>,
+);
+type FileStamp = (u64, Option<std::time::SystemTime>);
+impl ToolUseCache {
+    /// Whether the chat template in the GGUF file renders tools; `false` when the file cannot be read.
+    /// Blocks on file IO.
+    pub fn detect(&self, path: &std::path::Path) -> bool {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        let stamp = (meta.len(), meta.modified().ok());
+        let mut cache = match self.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((seen, found)) = cache.get(path)
+            && *seen == stamp
+        {
+            return *found;
+        }
+        let found = eliezer_core::import::read_gguf(path).is_ok_and(|info| info.tool_use);
+        cache.insert(path.to_path_buf(), (stamp, found));
+        found
+    }
+}
+/// `capabilities.tool_use`: language models only; the configuration wins, otherwise the chat template of a
+/// llama.cpp model decides. Text recognition models never take tools. Blocks on file IO.
+fn tool_use(cache: &ToolUseCache, model: &eliezer_core::config::ModelConfig) -> bool {
+    if model.kind != ModelKind::Llm || model.ocr {
+        return false;
+    }
+    if let Some(configured) = model.tool_use {
+        return configured;
+    }
+    model.backend == eliezer_core::config::BackendKind::Llamacpp
+        && model
+            .source
+            .file
+            .as_deref()
+            .is_some_and(|f| cache.detect(f))
 }
 impl App {
     pub fn new(
@@ -85,6 +131,7 @@ impl App {
             hub: None,
             hf_token: Arc::new(Shared::new(Arc::new(None))),
             downloads: Arc::new(download::Downloads::default()),
+            tool_use: Arc::new(ToolUseCache::default()),
         }
     }
     pub fn set_hf_token(&self, token: Option<eliezer_hub::Token>) {
@@ -445,7 +492,19 @@ async fn models(State(app): State<App>) -> Response {
         Err(e) => return error(e, false),
     };
     let config = app.config.get();
-    Json(json!({"models":config.model.iter().map(|m| {
+    let tools = {
+        let (config, cache) = (config.clone(), app.tool_use.clone());
+        tokio::task::spawn_blocking(move || {
+            config
+                .model
+                .iter()
+                .map(|m| tool_use(&cache, m))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default()
+    };
+    Json(json!({"models":config.model.iter().enumerate().map(|(index, m)| {
         let loaded = states.iter().find(|i| i.key == m.key && i.state == eliezer_core::scheduler::State::Loaded);
         let mut value = json!({"type":match m.kind { eliezer_core::config::ModelKind::Llm => "llm", eliezer_core::config::ModelKind::Embedding => "embedding", eliezer_core::config::ModelKind::Music => "music", eliezer_core::config::ModelKind::Stt => "stt", eliezer_core::config::ModelKind::Tts => "tts", _ => "image" },
             "key":m.key,"display_name":m.key,"capabilities":{"vision":m.vision},"loaded_instances":[]});
@@ -466,6 +525,7 @@ async fn models(State(app): State<App>) -> Response {
         } else {
             value["max_context_length"] = json!(m.max_context);
         }
+        value["capabilities"]["tool_use"] = json!(tools.get(index).copied().unwrap_or(false));
         if let Some(reasoning) = &m.reasoning { value["capabilities"]["reasoning"] = json!({"allowed_options":reasoning.options,"default":reasoning.default}); }
         if let Some(size) = size_bytes(m) { value["size_bytes"] = json!(size); }
         if let (Some(_), Some(spec)) = (loaded, specs.iter().find(|s| s.model == m.key)) {

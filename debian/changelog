@@ -1,3 +1,11 @@
+eliezer (0.6.2) UNRELEASED; urgency=low
+
+  * Report capabilities.tool_use in the model list for every model (issue 4): a language model whose chat template
+    refers to tools, or what tool_use in the configuration says; false for every other kind and for text recognition
+    models. eliezer ls shows "tools", eliezer show a Tools line.
+
+ -- Jörg Bernau <Joerg.Bernau@web.de>  Mon, 21 Dec 2026 11:30:57 +0100
+
 eliezer (0.6.1) unstable; urgency=low
 
   * Name the pinned model that keeps a model off the GPU (409 blocked_by_pinned_model) instead of refusing with an
