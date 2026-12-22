@@ -176,7 +176,7 @@ Verified against the source:
   `temperature`, `avg_logprob`, `no_speech_prob`, and `start` and `end` in **seconds** (the program's centiseconds times 0.01).
   `json` holds only `text`; `text` is one line per segment; `srt` and `vtt` are subtitle files. The service asks for `verbose_json`
   every time and builds its own `json`, `text`, `srt` and `vtt`, because it needs the segment times to join the pieces of a long
-  file; only `segments[].start/end/text` and `language` are read.
+  file; only `language` and `segments[].start/end/text/words` are read.
 - Errors are JSON with an `error` key: `400` for a missing `file` or audio that cannot be read, `500` for a failed inference or a
   failed ffmpeg conversion, `499` when the client left. There is no "busy" answer: `/inference` and `/load` take one mutex, so
   requests run one at a time and the others wait. `/health` does not take the mutex.
@@ -227,6 +227,31 @@ space, so the words reached the text as "Füs se", "bed ienen", "harmon isch". T
 `backend.whispercpp.split_on_word` (default `true`, per model `extra.split_on_word`; `inference_fields`, tested in
 `tests/m8/whispercpp.rs`), so the segments end between words; `max_segment_chars` (default 0) additionally sends `max_len` for a
 shorter or longer wrap.
+
+**Token data** (read 2026-12-22 in `examples/server/server.cpp` and `src/whisper.cpp` of the tag v1.9.5, commit
+`d1be6fde11ac6e0407606b4e42fe72d34add8037`; `d2a764c` above is the tag object that points to it):
+
+- `segments[].words[]` has one entry **per token**, not per word: `word` (the text of the token with its leading space), `start` and `end`
+  (seconds from the start of the audio sent), `t_dtw` (-1 without `--dtw`) and `probability` (`token.p`, 0 to 1). `segments[].tokens`
+  holds only the ids. A segment without text tokens has neither key.
+- Special and timestamp tokens (id from end-of-text on) are left out by the program.
+- `start`, `end` and `t_dtw` are there only with `token_timestamps`, which is on by default for `verbose_json`; the service has to
+  send nothing more than before. A time that was not computed is -1 centisecond, so `-0.01`.
+- `start` and `end` are an estimate: the program spreads the time of the segment over its tokens by their length. Commit 93f7174
+  (branch `fix/segment-timestamps`) measured on two sermons with the bundled program that segments cut at these times start a
+  median 0.42 to 0.46 s before their first word. The word times of the answer have the same weakness; `--dtw` (not used here)
+  is more exact.
+- A character split over several tokens is put together by the program (`utf8_trailing_bytes_needed`), within one segment. Such
+  an entry has the `probability` of its **first** token only; the others are lost, so the lowest one can be missed there.
+- Bytes that are still not valid UTF-8 (a character cut by a segment border) become U+FFFD in the JSON. With
+  `split_on_word=true` the program wraps segments only before a token with a leading space.
+- `text` of a segment is made of the same tokens, so the service takes a word with U+FFFD from there (for a program that does
+  not put the characters together).
+
+Probe of the installed program (package eliezer 0.6.0, `1.9.5-dev`: the build option `WHISPER_BUILD_IS_DEV` is on by default) on the
+CPU with `--no-gpu`, a free loopback port and a generated tone: it loads `models/for-tests-ggml-tiny.bin` of the source tree and
+answers `verbose_json`, but that file has no weights, so `segments` was empty. The `probability` field is therefore read from the
+source, not seen in an answer of the real program.
 
 What the tests cover instead: `tests/m8/fake_whisper_server.rs` is a stand-in that speaks the interface as described above
 (arguments, `/health`, the multipart form, `verbose_json`); `tests/m8/whispercpp.rs` checks the arguments, the environment, the
