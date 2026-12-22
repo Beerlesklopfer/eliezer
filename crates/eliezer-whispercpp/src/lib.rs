@@ -10,6 +10,8 @@
 //! or a path. The audio conversion of the program (`--convert`, which starts ffmpeg) is never switched on: the service
 //! sends 16 kHz mono 16 bit WAV files.
 
+mod words;
+
 use eliezer_backend::{
     Backend, BackendError, BackendFuture, ChatRequest, Chunk, LoadSpec, Running,
     TranscribedSegment, Transcription, TranscriptionRequest,
@@ -276,16 +278,18 @@ pub fn inference_fields(
     fields
 }
 
-/// The segments of a `verbose_json` answer.
+/// The segments of a `verbose_json` answer, with their words when the program sent the tokens.
 pub fn parse_transcription(value: &serde_json::Value) -> Option<Transcription> {
     let segments = value["segments"].as_array()?;
     let mut out = Vec::with_capacity(segments.len());
     for segment in segments {
         let (start, end) = (segment["start"].as_f64()?, segment["end"].as_f64()?);
+        let text = segment["text"].as_str()?.trim();
         out.push(TranscribedSegment {
             start,
             end,
-            text: segment["text"].as_str()?.trim().to_owned(),
+            text: text.to_owned(),
+            words: words::of_segment(segment, start, text).unwrap_or_default(),
         });
     }
     Some(Transcription {

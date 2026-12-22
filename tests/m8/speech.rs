@@ -1,4 +1,4 @@
-use eliezer_backend::{TranscribedSegment, Transcription};
+use eliezer_backend::{TranscribedSegment, TranscribedWord, Transcription};
 use eliezer_speech::*;
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -165,6 +165,7 @@ fn segment(start: f64, end: f64, text: &str) -> TranscribedSegment {
         start,
         end,
         text: text.into(),
+        words: Vec::new(),
     }
 }
 fn part(offset: f64, segments: Vec<TranscribedSegment>) -> Part {
@@ -204,6 +205,45 @@ fn the_join_adds_the_offset_and_drops_what_the_overlap_heard_twice() {
     assert_eq!(joined[2].end, 19.5);
     assert_eq!(joined[3].start, 19.5);
     assert_eq!(joined[3].end, 28.0);
+}
+
+#[test]
+fn the_words_go_with_their_segment_and_a_gap_means_none() {
+    let with_word = |start: f64, end: f64, text: &str| TranscribedSegment {
+        words: vec![TranscribedWord {
+            text: text.into(),
+            start,
+            end,
+            probability: 0.5,
+        }],
+        ..segment(start, end, text)
+    };
+    // the cut is at 18 s; both pieces heard "twice"
+    let first = part(
+        0.0,
+        vec![with_word(0.0, 8.0, "one"), with_word(18.5, 19.5, "twice")],
+    );
+    let second = part(
+        16.0,
+        vec![with_word(2.5, 3.5, "twice"), with_word(3.5, 12.0, "three")],
+    );
+    let mut joined = join(vec![first, second], 4.0);
+    let list = words(&joined).unwrap();
+    let list: Vec<_> = list
+        .iter()
+        .map(|w| (w.text.as_str(), w.start, w.end))
+        .collect();
+    assert_eq!(
+        list,
+        [
+            ("one", 0.0, 8.0),
+            ("twice", 18.5, 19.5),
+            ("three", 19.5, 28.0)
+        ]
+    );
+    joined[1].words.clear();
+    assert!(words(&joined).is_none());
+    assert_eq!(words(&[]), Some(vec![]), "silence has no words");
 }
 
 #[test]

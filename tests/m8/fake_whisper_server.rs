@@ -9,6 +9,7 @@
 //!   `die-after-first`    answers one request and exits
 //!   `error-500`          answers every inference with 500
 //!   `bad-request`        answers every inference with 400
+//!   `tokens`             answers two segments with token data (`words`) in the shape of whisper.cpp v1.9.5
 //!   `no-segments`        answers 200 with a body that has no segments
 //!
 //! Next to the model file it writes `fake.args` (one argument per line), `fake.env` (the names of the environment
@@ -23,6 +24,21 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+/// What whisper-server sends for a segment: `words` has one entry per token, `t_dtw` is -1 without `--dtw`.
+const TOKENS: &str = r#"{"task":"transcribe","language":"german","duration":4.0,"text":" Luis Hornburg.\n Größe\n",
+"segments":[
+{"id":0,"text":" Luis Hornburg.","start":0.0,"end":2.0,"tokens":[1,2,3,4],"words":[
+{"word":" Luis","start":0.1,"end":0.5,"t_dtw":-1,"probability":0.95},
+{"word":" Horn","start":0.5,"end":0.9,"t_dtw":-1,"probability":0.9},
+{"word":"burg","start":0.9,"end":1.4,"t_dtw":-1,"probability":0.41},
+{"word":".","start":1.4,"end":2.0,"t_dtw":-1,"probability":0.2}],
+"temperature":0.0,"avg_logprob":-0.3,"no_speech_prob":0.01},
+{"id":1,"text":" Größe","start":2.0,"end":4.0,"tokens":[5,6,7,8],"words":[
+{"word":" Gr","start":2.0,"end":2.5,"t_dtw":-1,"probability":0.8},
+{"word":"ö","start":2.5,"end":3.0,"t_dtw":-1,"probability":0.7},
+{"word":"ße","start":3.0,"end":4.0,"t_dtw":-1,"probability":0.75}],
+"temperature":0.0,"avg_logprob":-0.3,"no_speech_prob":0.01}]}"#;
 
 fn respond(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
     let head = format!(
@@ -110,6 +126,7 @@ fn handle(mut stream: TcpStream, dir: &Path, mode: &str, started: bool) -> bool 
                 "application/json",
                 br#"{"error":"x"}"#,
             ),
+            "tokens" => respond(&mut stream, "200 OK", "application/json", TOKENS.as_bytes()),
             _ => {
                 let text = format!(
                     " lang={} prompt={} temperature={} format={}",

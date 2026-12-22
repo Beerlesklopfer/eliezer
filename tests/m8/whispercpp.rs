@@ -1,4 +1,6 @@
-use eliezer_backend::{Backend, BackendError, ChatRequest, LoadSpec, TranscriptionRequest};
+use eliezer_backend::{
+    Backend, BackendError, ChatRequest, LoadSpec, TranscribedWord, TranscriptionRequest,
+};
 use eliezer_core::config::DevicePolicy;
 use eliezer_whispercpp::{
     GENERATION_BASE, ProgramSettings, SpeechModel, WhispercppBackend, arguments, inference_fields,
@@ -199,6 +201,184 @@ fn the_answer_of_the_program_is_read_from_verbose_json() {
     assert_eq!(parsed.segments[0].text, "Hallo Welt");
     assert!(parse_transcription(&serde_json::json!({"text": "x"})).is_none());
     assert!(parse_transcription(&serde_json::json!({"segments": [{"start": 0.0}]})).is_none());
+}
+
+type Heard = (String, f64, f64, f64);
+fn heard(words: Vec<TranscribedWord>) -> Vec<Heard> {
+    words
+        .into_iter()
+        .map(|w| (w.text, w.start, w.end, w.probability))
+        .collect()
+}
+fn word(text: &str, start: f64, end: f64, probability: f64) -> Heard {
+    (text.into(), start, end, probability)
+}
+/// The words of one segment (0 to 9 s) with the given text and tokens; every token lasts 1 s.
+fn words(text: &str, tokens: &[(&str, f64)]) -> Vec<Heard> {
+    let entries: Vec<_> = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, (word, p))| serde_json::json!({"word": word, "start": i, "end": i + 1, "t_dtw": -1, "probability": p}))
+        .collect();
+    let value = serde_json::json!({"segments": [{"start": 0.0, "end": 9.0, "text": text, "words": entries}]});
+    heard(
+        parse_transcription(&value)
+            .unwrap()
+            .segments
+            .remove(0)
+            .words,
+    )
+}
+
+#[test]
+fn a_word_has_the_lowest_probability_of_its_tokens() {
+    assert_eq!(
+        words(
+            " Luis Hornburg",
+            &[(" Luis", 0.95), (" Horn", 0.9), ("burg", 0.41)]
+        ),
+        [
+            word("Luis", 0.0, 1.0, 0.95),
+            word("Hornburg", 1.0, 3.0, 0.41)
+        ]
+    );
+}
+
+#[test]
+fn punctuation_joins_a_word_without_lowering_it() {
+    assert_eq!(
+        words(
+            " Ja, Ost-West.",
+            &[
+                (" Ja", 0.9),
+                (",", 0.1),
+                (" Ost", 0.8),
+                ("-", 0.1),
+                ("West", 0.7),
+                (".", 0.1)
+            ]
+        ),
+        [word("Ja,", 0.0, 2.0, 0.9), word("Ost-West.", 2.0, 6.0, 0.7)]
+    );
+    // an opening mark belongs to the word it opens, a dash between spaces to the word before
+    assert_eq!(
+        words(
+            " Er „kam“ – 5 %",
+            &[
+                (" Er", 0.9),
+                (" „", 0.1),
+                ("kam", 0.8),
+                ("“", 0.1),
+                (" –", 0.1),
+                (" 5", 0.9),
+                (" %", 0.3)
+            ]
+        ),
+        [
+            word("Er", 0.0, 1.0, 0.9),
+            word("„kam“ –", 1.0, 5.0, 0.8),
+            word("5", 5.0, 6.0, 0.9),
+            word("%", 6.0, 7.0, 0.3)
+        ]
+    );
+    // nothing before it
+    assert_eq!(
+        words(" - Ja", &[(" -", 0.1), (" Ja", 0.9)]),
+        [word("-", 0.0, 1.0, 1.0), word("Ja", 1.0, 2.0, 0.9)]
+    );
+}
+
+#[test]
+fn special_and_blank_tokens_are_no_words() {
+    assert_eq!(
+        words(
+            "Ja gut",
+            &[
+                ("[_BEG_]", 0.1),
+                ("Ja", 0.8),
+                (" ", 0.1),
+                ("gut", 0.7),
+                ("", 0.1),
+                ("<|endoftext|>", 0.1)
+            ]
+        ),
+        [word("Ja", 1.0, 2.0, 0.8), word("gut", 3.0, 4.0, 0.7)]
+    );
+}
+
+#[test]
+fn a_character_split_over_two_tokens_is_not_lost() {
+    // v1.9.5 puts the character together itself
+    assert_eq!(
+        words(" Größe", &[(" Gr", 0.9), ("ö", 0.6), ("ße", 0.8)]),
+        [word("Größe", 0.0, 3.0, 0.6)]
+    );
+    // a program that does not writes U+FFFD for each half; the text of the segment has the character
+    assert_eq!(
+        words(
+            " Die Größe zählt.",
+            &[
+                (" Die", 0.9),
+                (" Gr", 0.9),
+                ("\u{FFFD}", 0.6),
+                ("\u{FFFD}", 0.5),
+                ("ße", 0.8),
+                (" zählt", 0.9),
+                (".", 0.9)
+            ]
+        ),
+        [
+            word("Die", 0.0, 1.0, 0.9),
+            word("Größe", 1.0, 5.0, 0.5),
+            word("zählt.", 5.0, 7.0, 0.9)
+        ]
+    );
+    // even when the text cannot help, the word stays
+    assert_eq!(
+        words("", &[(" Gr", 0.9), ("\u{FFFD}", 0.6)]),
+        [word("Gr\u{FFFD}", 0.0, 2.0, 0.6)]
+    );
+}
+
+#[test]
+fn unknown_times_are_replaced_and_missing_token_data_gives_no_words() {
+    let parse = |words: serde_json::Value| {
+        let value = serde_json::json!({"segments": [{"start": 3.0, "end": 4.0, "text": " Ja", "words": words}]});
+        parse_transcription(&value).unwrap().segments.remove(0)
+    };
+    let unknown = parse(
+        serde_json::json!([{"word": " Ja", "start": -0.01, "end": -0.01, "probability": 0.5}]),
+    );
+    assert_eq!(heard(unknown.words), [word("Ja", 3.0, 3.0, 0.5)]);
+    for missing in [
+        serde_json::Value::Null,
+        serde_json::json!([{"word": " Ja", "start": 3.0, "end": 4.0}]),
+        serde_json::json!([{"word": " Ja", "probability": 0.5}]),
+    ] {
+        let segment = parse(missing);
+        assert!(segment.words.is_empty());
+        assert_eq!(segment.text, "Ja", "the text is there all the same");
+    }
+}
+
+#[tokio::test]
+async fn the_words_of_several_segments_come_from_the_program() {
+    let t = Temp::new();
+    let b = backend(model(&t.0, "tokens"), ports(1));
+    let running = b.start(&spec(DevicePolicy::Gpu)).await.unwrap();
+    let done = b.transcribe(&running, request()).await.unwrap();
+    b.stop(&running).await.unwrap();
+    let words: Vec<_> = done.segments.into_iter().map(|s| heard(s.words)).collect();
+    assert_eq!(
+        words,
+        [
+            vec![
+                word("Luis", 0.1, 0.5, 0.95),
+                word("Hornburg.", 0.5, 2.0, 0.41)
+            ],
+            vec![word("Größe", 2.0, 4.0, 0.7)]
+        ]
+    );
 }
 
 #[tokio::test]
