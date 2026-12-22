@@ -7,7 +7,7 @@
 pub mod passages;
 pub mod pcm;
 
-use eliezer_backend::{TranscribedSegment, Transcription};
+use eliezer_backend::{TranscribedSegment, TranscribedWord, Transcription};
 use rubato::{FftFixedIn, Resampler};
 use std::ops::Range;
 use symphonia::core::{
@@ -291,6 +291,15 @@ pub fn join(parts: Vec<Part>, overlap_secs: f64) -> Vec<TranscribedSegment> {
                     start,
                     end,
                     text: segment.text,
+                    words: segment
+                        .words
+                        .into_iter()
+                        .map(|w| TranscribedWord {
+                            start: w.start + part.offset,
+                            end: w.end + part.offset,
+                            ..w
+                        })
+                        .collect(),
                 });
             }
         }
@@ -305,6 +314,15 @@ pub fn text(segments: &[TranscribedSegment]) -> String {
         .map(|s| s.text.trim())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The words of all segments, or `None` when a segment with text came without them: a list with gaps would hide words.
+pub fn words(segments: &[TranscribedSegment]) -> Option<Vec<&TranscribedWord>> {
+    let complete = |s: &TranscribedSegment| !s.words.is_empty() || s.text.trim().is_empty();
+    segments
+        .iter()
+        .all(complete)
+        .then(|| segments.iter().flat_map(|s| &s.words).collect())
 }
 
 fn stamp(seconds: f64, separator: char) -> String {

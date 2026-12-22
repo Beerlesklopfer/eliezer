@@ -3,6 +3,9 @@ eliezer (0.6.2) UNRELEASED; urgency=low
   * Report capabilities.tool_use in the model list for every model (issue 4): a language model whose chat template
     refers to tools, or what tool_use in the configuration says; false for every other kind and for text recognition
     models. eliezer ls shows "tools", eliezer show a Tools line.
+  * POST /v1/audio/transcriptions with response_format=verbose_json accepts timestamp_granularities[]=word (alone or
+    with segment) and then returns words with start, end and probability, the lowest one of the tokens of a word.
+    Answers without that request are unchanged; word with another response_format is still refused with 400.
 
  -- Jörg Bernau <Joerg.Bernau@web.de>  Mon, 21 Dec 2026 11:30:57 +0100
 

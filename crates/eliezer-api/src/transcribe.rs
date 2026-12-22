@@ -15,6 +15,10 @@ use eliezer_core::config::{ModelConfig, ModelKind};
 use eliezer_speech::{DecodeError, Part};
 use serde_json::{Value, json};
 
+fn word_json(word: &eliezer_backend::TranscribedWord) -> Value {
+    json!({"word": word.text, "start": word.start, "end": word.end, "probability": word.probability})
+}
+
 fn refuse(status: StatusCode, code: &str, message: &str) -> Response {
     failure(status, code, message, false)
 }
@@ -162,8 +166,12 @@ pub async fn transcriptions(
         Some("vtt") => Format::Vtt,
         Some(_) => return bad("response_format is json, text, verbose_json, srt or vtt"),
     };
-    if granularities.iter().any(|g| g != "segment") {
-        return bad("Only timestamp_granularities segment is supported");
+    if granularities.iter().any(|g| g != "segment" && g != "word") {
+        return bad("timestamp_granularities is segment or word");
+    }
+    let word_list = granularities.iter().any(|g| g == "word");
+    if word_list && format != Format::VerboseJson {
+        return bad("timestamp_granularities word needs response_format verbose_json");
     }
     let temperature = match temperature.as_deref().filter(|t| !t.is_empty()) {
         None => None,
@@ -273,19 +281,29 @@ pub async fn transcriptions(
             } else {
                 language
             };
+            let words: Option<Vec<Value>> = word_list
+                .then(|| eliezer_speech::words(&segments))
+                .flatten()
+                .map(|words| words.into_iter().map(word_json).collect());
+            if word_list && words.is_none() {
+                tracing::warn!(model = %found.key, "The speech program sent no token data; the answer has no words");
+            }
             let segments: Vec<Value> = segments
                 .iter()
                 .enumerate()
                 .map(|(id, s)| json!({"id": id, "start": s.start, "end": s.end, "text": s.text}))
                 .collect();
-            Json(json!({
+            let mut answer = json!({
                 "task": "transcribe",
                 "language": shown,
                 "duration": duration,
                 "text": text,
                 "segments": segments,
-            }))
-            .into_response()
+            });
+            if let Some(words) = words {
+                answer["words"] = Value::Array(words);
+            }
+            Json(answer).into_response()
         }
     }
 }

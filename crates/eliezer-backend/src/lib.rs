@@ -178,6 +178,18 @@ pub struct TranscribedSegment {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// The words of the text; empty when the program did not send the data for them.
+    pub words: Vec<TranscribedWord>,
+}
+/// One spoken word: its text (without the space in front, with the punctuation attached to it), its times as in
+/// [`TranscribedSegment`] and how sure the program is of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranscribedWord {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+    /// The probability of the least certain part of the word, 0 to 1.
+    pub probability: f64,
 }
 /// What the program heard in one piece.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -502,6 +514,20 @@ impl Backend for FakeBackend {
                     start: 0.0,
                     end: seconds,
                     text: "test transcript".into(),
+                    words: vec![
+                        TranscribedWord {
+                            text: "test".into(),
+                            start: 0.0,
+                            end: seconds / 2.0,
+                            probability: 0.9,
+                        },
+                        TranscribedWord {
+                            text: "transcript".into(),
+                            start: seconds / 2.0,
+                            end: seconds,
+                            probability: 0.4,
+                        },
+                    ],
                 }],
             })
         })

@@ -464,10 +464,18 @@ if a request is currently running, it is awaited (up to `request_timeout_secs`),
   - Fields: `file` (the audio, required), `model` (can be left out when exactly one speech model is configured), `language`
     (`auto` or a lowercase code; default: `extra.language` of the model, else `auto`), `prompt` (a hint with names and terms),
     `response_format` (`json` default, `text`, `verbose_json`, `srt`, `vtt`), `temperature` (0 to 1) and
-    `timestamp_granularities[]` (only `segment`; `word` is refused). Other fields (`stream` and the like) are ignored.
+    `timestamp_granularities[]` (`segment`, `word` or both; `word` needs `verbose_json`, else `400`). Other fields (`stream` and the like) are ignored.
   - Answers: `json` is `{"text": "…"}`; `text` is the plain text (`text/plain`); `verbose_json` is `{"task": "transcribe",
     "language", "duration" (seconds of the whole file), "text", "segments": [{"id", "start", "end", "text"}]}`; `srt` and `vtt`
     are subtitle files (`application/x-subrip`, `text/vtt`). All times are seconds from the start of the whole file.
+  - Words: with `timestamp_granularities[]=word` the `verbose_json` answer also has
+    `"words": [{"word", "start", "end", "probability"}]` for the whole file, `word` without the space before it and with its
+    punctuation. `probability` (0 to 1) is an addition to the OpenAI shape: the lowest probability of the tokens the word
+    consists of, so one doubtful syllable makes the word doubtful. A token that starts with a space, or the first one of a
+    segment, begins a word; punctuation belongs to the word before it (an opening mark to the word it opens) and does not
+    lower the probability; punctuation alone at the start of a segment is an entry with the probability 1; special tokens are left
+    out. `start` and `end` are those of the first and the last token. When the program sends no token data for a segment, `words`
+    is missing altogether (a list with gaps would hide words) and the log has a warning; `segments` are there in every case.
   - Decoding is the service's job and happens in Rust: MP3, M4A/AAC, Ogg Vorbis, FLAC and WAV (any rate, any channel count, 8 to 32
     bit) are decoded to 16 kHz mono 16 bit. ffmpeg is not used. A file that is not audio (or that no decoder of the build reads)
     gives `400`.

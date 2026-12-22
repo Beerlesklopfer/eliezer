@@ -68,6 +68,17 @@ impl Backend for Recording {
                         start: (2 * k) as f64,
                         end: (2 * k + 2) as f64,
                         text: format!("s{}", offset + 2 * k),
+                        // The third piece comes without token data when the prompt says so.
+                        words: if request.prompt.as_deref() == Some("no tokens") && index % 3 == 2 {
+                            Vec::new()
+                        } else {
+                            vec![TranscribedWord {
+                                text: format!("s{}", offset + 2 * k),
+                                start: (2 * k) as f64 + 0.5,
+                                end: (2 * k) as f64 + 1.5,
+                                probability: 0.75,
+                            }]
+                        },
                     })
                     .collect(),
             })
@@ -401,6 +412,74 @@ async fn a_long_file_is_cut_and_the_segments_are_joined_with_the_offsets() {
 }
 
 #[tokio::test]
+async fn words_come_with_their_probability_only_when_asked_for() {
+    let (app, _) = setup(&format!("{BASE}{STT}"));
+    let verbose = || {
+        Form::new()
+            .text("response_format", "verbose_json")
+            .file(wav(2))
+    };
+    let (_, _, plain) = post(&app, &verbose()).await;
+    let expected = serde_json::json!({
+        "task": "transcribe",
+        "language": "de",
+        "duration": 2.0,
+        "text": "test transcript",
+        "segments": [{"id": 0, "start": 0.0, "end": 2.0, "text": "test transcript"}],
+    });
+    assert_eq!(json(&plain), expected);
+    let segment = verbose().text("timestamp_granularities[]", "segment");
+    assert_eq!(post(&app, &segment).await.2, plain);
+    let mut with_words = expected;
+    with_words["words"] = serde_json::json!([
+        {"word": "test", "start": 0.0, "end": 1.0, "probability": 0.9},
+        {"word": "transcript", "start": 1.0, "end": 2.0, "probability": 0.4},
+    ]);
+    for form in [
+        verbose().text("timestamp_granularities[]", "word"),
+        verbose()
+            .text("timestamp_granularities[]", "word")
+            .text("timestamp_granularities[]", "segment"),
+    ] {
+        let (status, _, body) = post(&app, &form).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json(&body), with_words);
+    }
+}
+
+#[tokio::test]
+async fn words_of_a_long_file_have_the_offsets_and_missing_token_data_leaves_them_out() {
+    let text = format!("{BASE}{STT}").replace(
+        "[backend.whispercpp]\nprogram=\"/usr/bin/whisper-server\"\nport_range=[24800,24809]\n",
+        CHUNKED,
+    );
+    let form = || {
+        Form::new()
+            .text("response_format", "verbose_json")
+            .text("timestamp_granularities[]", "word")
+            .file(wav(70))
+    };
+    let (app, _, _) = setup_with(&text, true);
+    let (_, _, body) = post(&app, &form()).await;
+    let value = json(&body);
+    let words = value["words"].as_array().unwrap();
+    assert_eq!(words.len(), 35, "every word exactly once");
+    for (k, word) in words.iter().enumerate() {
+        let start = (2 * k) as f64;
+        assert_eq!(
+            word,
+            &serde_json::json!({"word": format!("s{}", 2 * k), "start": start + 0.5, "end": start + 1.5, "probability": 0.75})
+        );
+    }
+    let (app, _, _) = setup_with(&text, true);
+    let (status, _, body) = post(&app, &form().text("prompt", "no tokens")).await;
+    assert_eq!(status, StatusCode::OK);
+    let value = json(&body);
+    assert!(value.get("words").is_none(), "no list with gaps: {body}");
+    assert_eq!(value["segments"].as_array().unwrap().len(), 35);
+}
+
+#[tokio::test]
 async fn every_wrong_request_is_refused_before_a_model_is_asked() {
     let (app, backend) = setup(&format!("{BASE}{STT}{SECOND}{MUSIC}"));
     let good = || Form::new().text("model", "whisper").file(wav(1));
@@ -435,8 +514,15 @@ async fn every_wrong_request_is_refused_before_a_model_is_asked() {
             StatusCode::BAD_REQUEST,
         ),
         (
-            "word timestamps",
+            "word timestamps without verbose_json",
             good().text("timestamp_granularities[]", "word"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "unknown granularity",
+            good()
+                .text("response_format", "verbose_json")
+                .text("timestamp_granularities[]", "letter"),
             StatusCode::BAD_REQUEST,
         ),
         (
