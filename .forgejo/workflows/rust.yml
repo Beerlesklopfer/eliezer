@@ -1,12 +1,13 @@
 # Forgejo CI: Rust checks for eliezer (fmt, clippy, test)
-# Triggers: push to main/development/ci/*, pull_request to main/development
+# Triggers: push to development (Forgejo primary), ci/** branches
+# Main branch on GitHub only (GitHub Actions handled separately)
 name: Rust
 
 on:
   push:
-    branches: ['main', 'development', 'ci/**']
+    branches: ['development', 'ci/**']
   pull_request:
-    branches: ['main', 'development']
+    branches: ['development']
 
 jobs:
   check:
